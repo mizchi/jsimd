@@ -126,21 +126,20 @@ export function stepPixelGel(
     boundaryChecks += scan.checks;
     contacts += scan.contacts;
     cluster.stress += scan.stressDelta;
-    const clusterContacts = scan.contacts;
-    const correctionX = scan.correctionX;
-    const correctionY = scan.correctionY;
-    let contactNormalX = scan.contactNormalX;
-    let contactNormalY = scan.contactNormalY;
-    let contactLocalX = scan.contactLocalX;
-    let contactLocalY = scan.contactLocalY;
-    const minimumX = scan.minimumX;
-    const maximumX = scan.maximumX;
-    const maximumY = scan.maximumY;
+    let { contactNormalX, contactNormalY, contactLocalX, contactLocalY } = scan;
+    // The gear pushes the cluster out before the walls apply, so the scanned bounds move with it.
+    const inverseContacts = 1 / (scan.contacts || 1);
+    const correctionX = scan.correctionX * inverseContacts;
+    const correctionY = scan.correctionY * inverseContacts;
+    const left = 1 - (scan.minimumX + correctionX);
+    const right = width - 2 - (scan.maximumX + correctionX);
+    const bottom = height - 2 - (scan.maximumY + correctionY);
+    const wallX = Math.max(0, left) || Math.min(0, right);
+    const wallY = Math.min(0, bottom);
+    cluster.centerX += correctionX;
+    cluster.centerY += correctionY;
 
-    if (clusterContacts > 0 && gear !== null) {
-      const inverseContacts = 1 / clusterContacts;
-      cluster.centerX += correctionX * inverseContacts;
-      cluster.centerY += correctionY * inverseContacts;
+    if (scan.contacts > 0 && gear !== null) {
       const normalLength = Math.max(0.001, Math.hypot(contactNormalX, contactNormalY));
       contactNormalX /= normalLength;
       contactNormalY /= normalLength;
@@ -155,22 +154,17 @@ export function stepPixelGel(
       cluster.angularVelocity += gear.angularVelocity * 0.018;
     }
 
-    if (minimumX < 1) {
-      cluster.centerX += 1 - minimumX;
-      cluster.velocityX = Math.abs(cluster.velocityX) * 0.12;
-    } else if (maximumX > width - 2) {
-      cluster.centerX -= maximumX - (width - 2);
-      cluster.velocityX = -Math.abs(cluster.velocityX) * 0.12;
-    }
-    if (maximumY > height - 2) {
-      cluster.centerY -= maximumY - (height - 2);
+    cluster.centerX += wallX;
+    cluster.centerY += wallY;
+    if (wallX !== 0) cluster.velocityX = Math.sign(wallX) * Math.abs(cluster.velocityX) * 0.12;
+    if (wallY !== 0) {
       cluster.velocityY = -Math.abs(cluster.velocityY) * 0.08;
       cluster.velocityX *= 0.82;
       cluster.angularVelocity *= 0.82;
     }
 
     if (
-      clusterContacts > 0 && cluster.stress > cluster.strength &&
+      scan.contacts > 0 && cluster.stress > cluster.strength &&
       cluster.fractureCooldown === 0 &&
       cluster.cells.length / 2 >= minimumFragmentCells * 2
     ) {
@@ -182,6 +176,7 @@ export function stepPixelGel(
         contactLocalX,
         contactLocalY,
         minimumFragmentCells,
+        [left - wallX, right - wallX, bottom - wallY],
       );
       if (fragments !== null) {
         next.push(...fragments);
@@ -202,6 +197,8 @@ function fractureCluster(
   contactLocalX: number,
   contactLocalY: number,
   minimumFragmentCells: number,
+  // How far the cluster can still move before it meets a wall. `left` is not positive.
+  [left, right, bottom]: readonly [left: number, right: number, bottom: number],
 ): PixelGelCluster[] | null {
   const cosine = Math.cos(cluster.angle);
   const sine = Math.sin(cluster.angle);
@@ -228,18 +225,18 @@ function fractureCluster(
   const negative: number[] = [];
   const positive: number[] = [];
   for (let index = 0; index < cluster.cells.length; index += 2) {
-    const x = cluster.cells[index]!;
-    const y = cluster.cells[index + 1]!;
     const target = classification.sides[index / 2] === 1 ? negative : positive;
-    target.push(x, y);
+    target.push(cluster.cells[index]!, cluster.cells[index + 1]!);
   }
   const [negativeComponents, positiveComponents] = normalizeCrackComponents(negative, positive);
   const fragments: PixelGelCluster[] = [];
-  for (const component of negativeComponents) {
-    fragments.push(createFragment(cluster, component, -1, localNormalX, localNormalY));
-  }
-  for (const component of positiveComponents) {
-    fragments.push(createFragment(cluster, component, 1, localNormalX, localNormalY));
+  for (const [side, components] of [[-1, negativeComponents], [1, positiveComponents]] as const) {
+    // The halves start slightly apart, but no farther than the walls allow.
+    const apartX = clamp(worldNormalX * side * 1.35, left, right);
+    const apartY = Math.min(worldNormalY * side * 1.35, bottom);
+    for (const component of components) {
+      fragments.push(createFragment(cluster, component, side, apartX, apartY));
+    }
   }
   return fragments.length < 2 ? null : fragments;
 }
@@ -250,30 +247,22 @@ function normalizeCrackComponents(
 ): readonly [Float32Array[], Float32Array[]] {
   const negativeComponents = collectConnectedComponents(negative);
   const positiveComponents = collectConnectedComponents(positive);
-  const minimumChipCells = 4;
-  const negativeIslands = negativeComponents.filter((part) => part.length / 2 < minimumChipCells);
-  const positiveIslands = positiveComponents.filter((part) => part.length / 2 < minimumChipCells);
   return [
-    collectConnectedComponents(flattenComponents(
-      negativeComponents.filter((part) => part.length / 2 >= minimumChipCells),
-      positiveIslands,
-    )),
-    collectConnectedComponents(flattenComponents(
-      positiveComponents.filter((part) => part.length / 2 >= minimumChipCells),
-      negativeIslands,
-    )),
+    adoptChips(negativeComponents, positiveComponents),
+    adoptChips(positiveComponents, negativeComponents),
   ];
 }
 
-function flattenComponents(
-  main: readonly Float32Array[],
-  additions: readonly Float32Array[],
-): number[] {
-  const points: number[] = [];
-  for (const component of [...main, ...additions]) {
-    for (const value of component) points.push(value);
-  }
-  return points;
+/** Joins the solid parts of one side of a crack with the chips that the other side lost. */
+function adoptChips(
+  side: readonly Float32Array[],
+  other: readonly Float32Array[],
+): Float32Array[] {
+  const minimumChipCells = 4;
+  return collectConnectedComponents([
+    ...side.filter((part) => part.length / 2 >= minimumChipCells),
+    ...other.filter((part) => part.length / 2 < minimumChipCells),
+  ].flatMap((part) => [...part]));
 }
 
 function collectConnectedComponents(points: readonly number[]): Float32Array[] {
@@ -291,17 +280,10 @@ function collectConnectedComponents(points: readonly number[]): Float32Array[] {
     while (pending.length > 0) {
       const point = pending.pop()!;
       component.push(point[0], point[1]);
-      for (
-        const [x, y] of [
-          [point[0] - 1, point[1]],
-          [point[0] + 1, point[1]],
-          [point[0], point[1] - 1],
-          [point[0], point[1] + 1],
-        ] as const
-      ) {
-        const neighbor = remaining.get(cellKey(x, y));
+      for (const key of neighborKeys(point[0], point[1])) {
+        const neighbor = remaining.get(key);
         if (neighbor === undefined) continue;
-        remaining.delete(cellKey(x, y));
+        remaining.delete(key);
         pending.push(neighbor);
       }
     }
@@ -314,8 +296,8 @@ function createFragment(
   parent: PixelGelCluster,
   parentLocalCells: Float32Array,
   side: number,
-  localNormalX: number,
-  localNormalY: number,
+  apartX: number,
+  apartY: number,
 ): PixelGelCluster {
   let centerLocalX = 0;
   let centerLocalY = 0;
@@ -335,22 +317,19 @@ function createFragment(
   const sine = Math.sin(parent.angle);
   const offsetX = centerLocalX * cosine - centerLocalY * sine;
   const offsetY = centerLocalX * sine + centerLocalY * cosine;
-  const fragment = createCluster(
-    cells,
-    parent.centerX + offsetX,
-    parent.centerY + offsetY,
-    parent.strength * 2.2,
-  );
-  fragment.angle = parent.angle;
-  fragment.velocityX = parent.velocityX - parent.angularVelocity * offsetY;
-  fragment.velocityY = parent.velocityY + parent.angularVelocity * offsetX;
-  fragment.angularVelocity = parent.angularVelocity + side * 0.012;
-  fragment.fractureCooldown = 24;
-  const worldNormalForFragmentX = localNormalX * cosine - localNormalY * sine;
-  const worldNormalForFragmentY = localNormalX * sine + localNormalY * cosine;
-  fragment.centerX += worldNormalForFragmentX * side * 1.35;
-  fragment.centerY += worldNormalForFragmentY * side * 1.35;
-  return fragment;
+  return {
+    ...createCluster(
+      cells,
+      parent.centerX + offsetX + apartX,
+      parent.centerY + offsetY + apartY,
+      parent.strength * 2.2,
+    ),
+    angle: parent.angle,
+    velocityX: parent.velocityX - parent.angularVelocity * offsetY,
+    velocityY: parent.velocityY + parent.angularVelocity * offsetX,
+    angularVelocity: parent.angularVelocity + side * 0.012,
+    fractureCooldown: 24,
+  };
 }
 
 function createCluster(
@@ -390,10 +369,7 @@ function collectBoundary(cells: Float32Array): readonly [Float32Array, Float32Ar
   for (let index = 0; index < cells.length; index += 2) {
     const x = cells[index]!;
     const y = cells[index + 1]!;
-    if (
-      !occupied.has(cellKey(x - 1, y)) || !occupied.has(cellKey(x + 1, y)) ||
-      !occupied.has(cellKey(x, y - 1)) || !occupied.has(cellKey(x, y + 1))
-    ) {
+    if (!neighborKeys(x, y).every((key) => occupied.has(key))) {
       boundaryX.push(x);
       boundaryY.push(y);
     }
@@ -405,6 +381,10 @@ function cellKey(x: number, y: number): string {
   // Fragments are recentered in Float32 storage. Quantization removes the
   // sub-ULP drift while preserving the unit-spaced bonded lattice.
   return `${Math.round(x * 1_024)}:${Math.round(y * 1_024)}`;
+}
+
+function neighborKeys(x: number, y: number): readonly string[] {
+  return [cellKey(x - 1, y), cellKey(x + 1, y), cellKey(x, y - 1), cellKey(x, y + 1)];
 }
 
 function clamp(value: number, minimum: number, maximum: number): number {

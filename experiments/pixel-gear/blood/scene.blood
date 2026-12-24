@@ -1,0 +1,85 @@
+namespace pixel
+
+/// The browser demo's opening scene: a pile of sand and water, one gear and one falling gel blob.
+pub struct Scene {
+    pub world: World
+    pub gear: Gear
+    pub gel: Gel
+    pub tick: u64 = 0
+}
+
+/// What one tick of a scene did.
+@derive(Copy)
+pub struct Tick {
+    pub moves: u64
+    pub pushed: u64
+    pub gel: GelStep
+}
+
+pub fn Scene.new() -> Scene fails { Invalid } {
+    let world = World.scenario(512, 320, 0.24, 0x6e617267, .Quarter)?
+    let gear = Gear {
+        center_x: 512.0 * 0.52, center_y: 320.0 * 0.67, radius: 44.0, tooth_depth: 13.0, teeth: 14, angular_velocity: 0.032
+    }
+    world.paint_circle(gear.center_x, gear.center_y, gear.radius + gear.tooth_depth + 3.0, EMPTY)?
+    let gel = Gel.new()
+    let blob = gel.add_blob(256.0, 320.0 * 0.13, 42.0, 24.0, 34.0)?
+    gel.clusters[blob].velocity_x = 0.12
+    Scene { world: move world, gear, gel: move gel }
+}
+
+/// Runs the frame of the browser demo: cells fall, the gear turns through them, then the gel moves.
+pub fn Scene.step(mut s: Scene) -> Tick fails { Invalid } {
+    let moves = s.world.step(s.tick)
+    let pushed = s.world.turn(mut s.gear)?
+    let gel = s.world.step_gel(mut s.gel, .Some(s.gear), GelOptions { min_fragment: 320 })?
+    s.tick += 1
+    Tick { moves, pushed, gel }
+}
+
+/// Draws the scene as text, one character for every 4 by 8 cells. The gear (`*`) covers the gel
+/// (`o`), and the gel covers the world. There, one row of wall shows as `#`, and a block at least a
+/// quarter full shows as sand (`.`) or water (`~`), whichever it holds more of.
+pub fn Scene.draw(s: Scene) -> str {
+    let columns = s.world.width / 4
+    let rows = s.world.height / 8
+    let picture: Vec<u8> = Vec.filled(columns * rows, ' ')
+    for row in 0..rows {
+        for column in 0..columns {
+            let (walls, sand, water) = (0u32, 0u32, 0u32)
+            for y in row * 8..row * 8 + 8 {
+                for x in column * 4..column * 4 + 4 {
+                    match (s.world.cells[y * s.world.width + x] & 255).to_u8() {
+                        WALL => walls += 1
+                        SAND => sand += 1
+                        WATER => water += 1
+                        _ => ()
+                    }
+                }
+            }
+            let mark: u8 = if walls >= 4 { '#' } else if sand + water < 8 { ' ' } else if sand >= water { '.' } else { '~' }
+            picture[row * columns + column] = mark
+        }
+    }
+    for c in s.gel.clusters {
+        let (cos, sin) = (c.angle.cos(), c.angle.sin())
+        for i in 0..c.cells.len() {
+            let (x, y) = (c.cells.x[i].to_f64(), c.cells.y[i].to_f64())
+            let column = (c.center_x + x * cos - y * sin) / 4.0
+            let row = (c.center_y + x * sin + y * cos) / 8.0
+            if column < 0.0 || row < 0.0 || column >= columns.to_f64() || row >= rows.to_f64() { continue }
+            picture[row.to_u64() * columns + column.to_u64()] = 'o'
+        }
+    }
+    for row in 0..rows {
+        for column in 0..columns {
+            if s.gear.contains((column * 4 + 2).to_i32(), (row * 8 + 4).to_i32()) { picture[row * columns + column] = '*' }
+        }
+    }
+    let text = ""
+    for row in 0..rows {
+        text.push(std.text.from_utf8_lossy(picture[row * columns..(row + 1) * columns]))
+        text.push("\n")
+    }
+    text
+}

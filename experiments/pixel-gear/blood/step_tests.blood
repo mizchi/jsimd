@@ -1,0 +1,157 @@
+namespace pixel
+
+/// The scalar pair rules, written from the TypeScript solver rather than from the vector passes.
+priv fn ref_step(mut cells: [u32], width: u64, height: u64, phase: u64) -> u64 {
+    let parity = phase & 1
+    let moves: u64 = 0
+    for y in 0..height {
+        if y & 1 != parity || y + 1 >= height { continue }
+        for x in 0..width { moves += ref_fall(mut cells, y * width + x, (y + 1) * width + x, false) }
+    }
+    for x in 0..width {
+        if x & 1 != parity || x + 1 >= width { continue }
+        for y in 0..height - 1 {
+            let (from, to) = if parity == 0 { (x, x + 1) } else { (x + 1, x) }
+            moves += ref_fall(mut cells, y * width + from, (y + 1) * width + to, true)
+        }
+    }
+    for y in 0..height {
+        for x in 0..width {
+            if x & 1 != parity || x + 1 >= width { continue }
+            let (to, from) = if parity == 0 { (x, x + 1) } else { (x + 1, x) }
+            let (source, target) = (y * width + from, y * width + to)
+            if material(cells[source]) == WATER && material(cells[target]) == EMPTY {
+                swap(mut cells, source, target)
+                moves += 1
+            }
+        }
+    }
+    moves
+}
+
+priv fn ref_fall(mut cells: [u32], top: u64, bottom: u64, sand_only: bool) -> u64 {
+    let (a, b) = (material(cells[top]), material(cells[bottom]))
+    if a == WALL || b == WALL || sand_only && a != SAND || density(a) <= density(b) { return 0 }
+    swap(mut cells, top, bottom)
+    1
+}
+
+priv fn material(cell: u32) -> u8 { (cell & 255).to_u8() }
+
+priv fn density(m: u8) -> u32 { if m == SAND { 2 } else if m == WATER { 1 } else { 0 } }
+
+/// A world of random materials, a few of them unknown to the rules. Each cell carries its index in
+/// the upper bytes, so that a swap of the wrong pair cannot go unnoticed.
+priv fn random_world(width: u64, height: u64, mut bits: u32) -> World fails { Invalid } {
+    let w = World.new(width, height)?
+    for i in 0..w.cells.len() {
+        bits = xorshift(bits)
+        let roll = bits >> 9 & 31
+        let m = if roll < 10 { 0u32 } else if roll < 13 { 1 } else if roll < 22 { 2 } else if roll < 30 { 3 } else { bits >> 20 & 255 }
+        w.cells[i] = i.to_u32() << 8 | m
+    }
+    move w
+}
+
+test "World SIMD passes match the scalar rules at every width and phase" {
+    let bits: u32 = 0x9e3779b9
+    for width in 1..=19 {
+        for height in 1..=9 {
+            let w = random_world(width, height, mut bits)?
+            let expected = w.cells.clone()
+            for phase in 0..8 {
+                let moves = ref_step(mut expected, width, height, phase)
+                assert w.step(phase) == moves
+                assert w.cells == expected
+            }
+        }
+    }
+}
+
+test "Active chunks match a full scan for any chunk size when all start awake" {
+    let bits: u32 = 0x51f15e5d
+    for chunk in [2u64, 3, 5, 8, 32] {
+        for (width, height) in [(1u64, 9u64), (7, 1), (13, 11), (40, 33)] {
+            let full = random_world(width, height, mut bits)?
+            let sparse = World.from_cells(width, height, full.cells.clone())?
+            let activity = Activity.new(width, height, chunk)?
+            activity.wake_rect((0.0, 0.0), (width.to_f64(), height.to_f64()))?
+            assert activity.active() == activity.columns * activity.rows
+            for phase in 0..60 {
+                assert sparse.step_active(mut activity, phase)? == full.step(phase)
+                assert sparse.cells == full.cells
+            }
+        }
+    }
+}
+
+test "Active chunks follow localized falling sand and let the rest sleep" {
+    // Chunk size, then the visits over 120 ticks counted with stepPixelWorldActive.
+    for (chunk, visits) in [(32u64, 912u64), (8, 3803), (5, 6787)] {
+        let full = World.from_cells(96, 96, Vec.filled(96 * 96, Cell { material: EMPTY }.pack()))?
+        for x in 0..96 { full.cells[95 * 96 + x] = Cell { material: WALL }.pack() }
+        full.paint_circle(46.0, 10.0, 8.0, SAND)?
+        let sparse = World.from_cells(96, 96, full.cells.clone())?
+        let activity = Activity.new(96, 96, chunk)?
+        activity.wake_rect((38.0, 2.0), (54.0, 18.0))?
+        let visited: u64 = 0
+        for phase in 0..120 {
+            visited += activity.active()
+            assert sparse.step_active(mut activity, phase)? == full.step(phase)
+            assert sparse.cells == full.cells
+        }
+        assert visited == visits
+        assert activity.active() == 0
+    }
+}
+
+test "Active chunks match a full scan through edits and phases in any order" {
+    let bits: u32 = 0x9e3779b9
+    for chunk in [2u64, 3, 5] {
+        for _ in 0..100 {
+            bits = xorshift(bits)
+            let (width, height) = (3 + (bits & 15).to_u64(), 3 + (bits >> 4 & 15).to_u64())
+            let full = random_world(width, height, mut bits)?
+            let sparse = World.from_cells(width, height, full.cells.clone())?
+            let activity = Activity.new(width, height, chunk)?
+            activity.wake_rect((0.0, 0.0), (width.to_f64(), height.to_f64()))?
+            for _ in 0..60 {
+                bits = xorshift(bits)
+                if bits & 3 == 0 {
+                    let i = (bits >> 8).to_u64() % (width * height)
+                    full.cells[i] = bits >> 4 & 3
+                    sparse.cells[i] = full.cells[i]
+                    activity.wake((i % width).to_f64(), (i / width).to_f64())?
+                }
+                let phase = (bits >> 6 & 1).to_u64()
+                assert sparse.step_active(mut activity, phase)? == full.step(phase)
+                assert sparse.cells == full.cells
+            }
+        }
+    }
+}
+
+test "A chunk neighborhood cools after two idle ticks and a brush wakes it again" {
+    let w = World.new(96, 64)?
+    let activity = Activity.new(96, 64, 32)?
+    assert activity.active() == 0
+    activity.wake(40.0, 16.0)?
+    assert activity.active() == 6
+    assert w.step_active(mut activity, 0)? == 0
+    assert activity.active() == 6
+    assert w.step_active(mut activity, 1)? == 0
+    assert activity.active() == 0
+    // The far corner has only four chunks in reach, and points outside the world are clamped to it.
+    activity.wake_rect((500.0, 70.0), (90.0, 60.0))?
+    assert activity.active() == 4
+}
+
+test "Activity rejects a chunk below two cells, a non-finite point and a world of another shape" {
+    assert (try Activity.new(8, 8, 0)) is .Err(_)
+    assert (try Activity.new(8, 8, 1)) is .Err(_)
+    assert (try Activity.new(0, 8, 4)) is .Err(_)
+    let activity = Activity.new(8, 8, 4)?
+    assert (try activity.wake(std.f64.NAN, 0.0)) is .Err(_)
+    let w = World.new(8, 9)?
+    assert (try w.step_active(mut activity, 0)) is .Err(_)
+}

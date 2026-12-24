@@ -1,0 +1,181 @@
+// Kernel: step swaps vertical, diagonal and horizontal pairs four u32 lanes at a time.
+// Reference: step_tests.blood#ref_step
+// Test: step_tests.blood#World SIMD passes match the scalar rules at every width and phase
+namespace pixel
+
+/// The half-open rectangle whose pairs a pass owns. A pair belongs to the cell it starts from,
+/// so its other half may lie one row or column outside.
+@derive(Copy)
+priv struct Span {
+    left: u64
+    top: u64
+    right: u64
+    bottom: u64
+}
+
+priv const EVEN: [bool; 4] = [true, false, true, false]
+
+/// What a pass tells its caller. Bit `i` of `mask` means cell `at + i` swapped with the cell
+/// `offset` further on.
+priv trait Observer {
+    fn swapped(mut o: Self, at: u64, offset: u64, mask: u32)
+}
+
+@derive(Copy)
+priv struct Counter { moves: u64 }
+
+impl Observer for Counter {
+    @inline(always)
+    fn swapped(mut o: Counter, at: u64, offset: u64, mask: u32) { o.moves += mask.popcount().to_u64() }
+}
+
+/// Advances `cells` one tick and returns how many pairs swapped.
+pub fn step(mut cells: [u32], width: u64, height: u64, phase: u64) -> u64 {
+    let counter = Counter { moves: 0 }
+    let all = Span { left: 0, top: 0, right: width, bottom: height }
+    pass_vertical(mut cells, width, height, phase & 1, all, mut counter)
+    pass_diagonal(mut cells, width, height, phase & 1, all, mut counter)
+    pass_horizontal(mut cells, width, phase & 1, all, mut counter)
+    counter.moves
+}
+
+/// The first coordinate from `at` on with the wanted parity.
+@inline(always)
+priv fn align(at: u64, parity: u64) -> u64 { at + ((at ^ parity) & 1) }
+
+@inline(always)
+priv fn material4(v: simd<u32, 4>) -> simd<u32, 4> { v & std.simd.u32x4.splat(255) }
+
+/// Whether `top`, already known to be sand (2) or water (3), sinks through `bottom`. Subtracting 1
+/// wraps empty (0) around to the largest value, so one comparison lets both fall through empty and
+/// through unknown materials from 4 up, stops both on wall (1) and sand (2), and lets only sand
+/// pass water (3).
+@inline(always) @overflow(wrap)
+priv fn yields4(top: simd<u32, 4>, bottom: simd<u32, 4>) -> simd<bool, 4> {
+    bottom - std.simd.u32x4.splat(1) >= top
+}
+
+@inline(always) @overflow(wrap)
+priv fn yields(top: u32, bottom: u32) -> bool { bottom - 1 >= top }
+
+/// Writes back `a` and `b` with the lanes in `mask` exchanged.
+@inline(always)
+priv fn exchange(mut cells: [u32], a: u64, b: u64, x: simd<u32, 4>, y: simd<u32, 4>, mask: simd<bool, 4>) {
+    std.simd.u32x4.select(mask, y, x).store_slice(mut cells, a)
+    std.simd.u32x4.select(mask, x, y).store_slice(mut cells, b)
+}
+
+@inline(always)
+priv fn swap(mut cells: [u32], a: u64, b: u64) {
+    let kept = cells[a]
+    cells[a] = cells[b]
+    cells[b] = kept
+}
+
+@inline(always)
+priv fn pass_vertical<O: Observer>(mut cells: [u32], width: u64, height: u64, parity: u64, s: Span, mut seen: O) {
+    let y = align(s.top, parity)
+    while y < s.bottom && y + 1 < height {
+        let at = y * width + s.left
+        let end = y * width + s.right
+        while at + 4 <= end {
+            let a = std.simd.u32x4.load_slice(cells, at)
+            let b = std.simd.u32x4.load_slice(cells, at + width)
+            let top = material4(a)
+            // Sand and water are 2 and 3, the only bytes that become 3 with the low bit set.
+            let loose = top | std.simd.u32x4.splat(1) == std.simd.u32x4.splat(3)
+            let mask = loose & yields4(top, material4(b))
+            if mask.any() {
+                exchange(mut cells, at, at + width, a, b, mask)
+                seen.swapped(at, width, mask.bitmask())
+            }
+            at += 4
+        }
+        while at < end {
+            let top = cells[at] & 255
+            if top | 1 == 3 && yields(top, cells[at + width] & 255) {
+                swap(mut cells, at, at + width)
+                seen.swapped(at, width, 1)
+            }
+            at += 1
+        }
+        y += 2
+    }
+}
+
+/// Sand slides down-right on even phases and down-left on odd ones. No two pairs of a phase share
+/// a cell, so visiting them by row gives the same result as the column order of the original.
+@inline(always)
+priv fn pass_diagonal<O: Observer>(mut cells: [u32], width: u64, height: u64, parity: u64, s: Span, mut seen: O) {
+    let sand = std.simd.u32x4.splat(2)
+    let even = std.simd.boolx4.from_array(EVEN)
+    let first = align(s.left, parity)
+    for y in s.top..s.bottom {
+        if y + 1 >= height { break }
+        let row = y * width
+        let x = first
+        // Two pairs per vector. The load one column to the right needs x + 4 inside the row.
+        while x + 4 <= s.right && x + 5 <= width {
+            let at = row + x + parity
+            let a = std.simd.u32x4.load_slice(cells, at)
+            let below = row + width + x + 1 - parity
+            let top = material4(a)
+            let falling = even & (top == sand)
+            if falling.any() {
+                let b = std.simd.u32x4.load_slice(cells, below)
+                let mask = falling & yields4(top, material4(b))
+                if mask.any() {
+                    exchange(mut cells, at, below, a, b, mask)
+                    seen.swapped(at, below - at, mask.bitmask())
+                }
+            }
+            x += 4
+        }
+        while x < s.right && x + 1 < width {
+            let at = row + x + parity
+            let below = row + width + x + 1 - parity
+            if cells[at] & 255 == 2 && yields(2, cells[below] & 255) {
+                swap(mut cells, at, below)
+                seen.swapped(at, below - at, 1)
+            }
+            x += 2
+        }
+    }
+}
+
+/// Water spreads left on even phases and right on odd ones, into empty cells only.
+@inline(always)
+priv fn pass_horizontal<O: Observer>(mut cells: [u32], width: u64, parity: u64, s: Span, mut seen: O) {
+    let water = std.simd.u32x4.splat(3)
+    let empty = std.simd.u32x4.splat(0)
+    let even = std.simd.boolx4.from_array(EVEN)
+    let left_wanted = if parity == 0 { empty } else { water }
+    let right_wanted = if parity == 0 { water } else { empty }
+    let before = std.simd.u32x4.select(even, left_wanted, right_wanted)
+    let after = std.simd.u32x4.select(even, right_wanted, left_wanted)
+    let first = align(s.left, parity)
+    for y in s.top..s.bottom {
+        let row = y * width
+        let x = first
+        while x + 4 <= s.right {
+            let v = std.simd.u32x4.load_slice(cells, row + x)
+            let lanes = v.to_array()
+            let turned = std.simd.u32x4.from_array([lanes[1], lanes[0], lanes[3], lanes[2]])
+            let mask = (material4(v) == before) & (material4(turned) == after)
+            if mask.any() {
+                std.simd.u32x4.select(mask, turned, v).store_slice(mut cells, row + x)
+                seen.swapped(row + x, 1, (mask & even).bitmask())
+            }
+            x += 4
+        }
+        while x < s.right && x + 1 < width {
+            let at = row + x
+            let pair = (cells[at] & 255, cells[at + 1] & 255)
+            if pair == (if parity == 0 { (0u32, 3u32) } else { (3u32, 0u32) }) {
+                swap(mut cells, at, at + 1)
+                seen.swapped(at, 1, 1)
+            }
+            x += 2
+        }
+    }
+}

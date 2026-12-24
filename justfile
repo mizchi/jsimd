@@ -302,6 +302,30 @@ dev-pixel-gear-experiment:
 bench-pixel-gear-experiment: build-pixel-gear-zig
     deno bench -A experiments/pixel-gear/bench.ts
 
+# Needs Blood 0.0.22, wasm-tools and Binaryen. The other recipes use the committed module.
+build-pixel-gear-blood:
+    cd experiments/pixel-gear/blood && blood check && blood test
+    cd experiments/pixel-gear/blood && blood build pixel --target wasm32-unknown-unknown --release --opt z --emit cdylib -o kernel.raw.wasm
+    wasm-tools print experiments/pixel-gear/blood/kernel.raw.wasm | rg -q 'v128.load|f32x4.mul|f32x4.le'
+    wasm-tools print experiments/pixel-gear/blood/kernel.raw.wasm | rg -q 'i32x4.bitmask|v128.bitselect'
+    wasm-tools strip -a experiments/pixel-gear/blood/kernel.raw.wasm -o experiments/pixel-gear/blood/kernel.stripped.wasm
+    wasm-opt experiments/pixel-gear/blood/kernel.stripped.wasm -Oz --enable-simd --enable-nontrapping-float-to-int --enable-bulk-memory --enable-sign-ext --enable-mutable-globals -o experiments/pixel-gear/blood/kernel.wasm
+    wasm-tools validate experiments/pixel-gear/blood/kernel.wasm
+    test "$(wc -c < experiments/pixel-gear/blood/kernel.wasm | tr -d ' ')" -le 12500
+    test "$(gzip -9 -n -c experiments/pixel-gear/blood/kernel.wasm | wc -c | tr -d ' ')" -le 6700
+
+# Replays the browser scene natively and compares every tick with the TypeScript and Zig engine.
+test-pixel-gear-blood: build-pixel-gear-blood
+    cd experiments/pixel-gear/blood && blood run --release pixel.main -- 2000 --trace > trace.csv
+    cd experiments/pixel-gear/blood && deno run -A trace.ts < trace.csv
+    deno test -A experiments/pixel-gear/blood_test.ts
+
+run-pixel-gear-blood ticks="600":
+    cd experiments/pixel-gear/blood && blood run --release pixel.main -- {{ticks}}
+
+bench-pixel-gear-blood:
+    cd experiments/pixel-gear/blood && blood bench
+
 bench-ultra-log-log: build
     deno run -A experiments/ultra-log-log/bench.ts
 

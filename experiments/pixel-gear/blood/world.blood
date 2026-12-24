@@ -1,0 +1,111 @@
+namespace pixel
+
+/// A row-major grid of packed cells, `y` growing downward.
+pub struct World {
+    pub width: u64
+    pub height: u64
+    pub cells: Vec<u32>
+}
+
+pub fn World.new(width: u64, height: u64) -> World fails { Invalid } {
+    World.from_cells(width, height, Vec.filled(area(width, height)?, 0))?
+}
+
+pub fn World.from_cells(width: u64, height: u64, move cells: Vec<u32>) -> World fails { Invalid } {
+    if cells.len() != area(width, height)? { fail Invalid { what: "cell count" } }
+    World { width, height, cells: move cells }
+}
+
+priv fn area(width: u64, height: u64) -> u64 fails { Invalid } {
+    // The Wasm host addresses cells with 32 bits, so native worlds keep the same ceiling.
+    if width == 0 || height == 0 || width > 0x3fff_ffff / height { fail Invalid { what: "dimensions" } }
+    width * height
+}
+
+/// Advances one tick and returns how many pairs swapped. Only the low bit of `phase` matters.
+pub fn World.step(mut w: World, phase: u64) -> u64 {
+    step(mut w.cells, w.width, w.height, phase)
+}
+
+/// Counts cells per material byte.
+pub fn World.count(w: World) -> [u64; 256] {
+    let counts = [0u64; 256]
+    for cell in w.cells { counts[(cell & 255).to_u64()] += 1 }
+    counts
+}
+
+/// Paints a disc centered on a cell. A radius of 0 paints that single cell.
+pub fn World.paint_circle(mut w: World, x: f64, y: f64, radius: f64, material: u8) fails { Invalid } {
+    if !radius.is_finite() || radius < 0.0 || !x.is_finite() || !y.is_finite() { fail Invalid { what: "brush" } }
+    let packed = Cell { material }.pack()
+    let reach = radius.ceil()
+    let (left, right) = clip(x, reach, w.width)
+    let (top, bottom) = clip(y, reach, w.height)
+    for row in top..bottom {
+        for column in left..right {
+            let dx = column.to_f64() - x
+            let dy = row.to_f64() - y
+            if dx * dx + dy * dy <= radius * radius { w.cells[row * w.width + column] = packed }
+        }
+    }
+}
+
+/// Paints a continuous stroke between two pointer samples.
+pub fn World.paint_line(mut w: World, from: (f64, f64), to: (f64, f64), radius: f64, material: u8) fails { Invalid } {
+    let dx = to.0 - from.0
+    let dy = to.1 - from.1
+    if !dx.is_finite() || !dy.is_finite() { fail Invalid { what: "brush" } }
+    let steps = dx.abs().max(dy.abs()).ceil().max(1.0).to_u64()
+    for i in 0..=steps {
+        let t = i.to_f64() / steps.to_f64()
+        w.paint_circle(round_half_up(from.0 + dx * t), round_half_up(from.1 + dy * t), radius, material)?
+    }
+}
+
+/// The half-open cell range within `reach` of `center`, clipped to `0..limit`.
+priv fn clip(center: f64, reach: f64, limit: u64) -> (u64, u64) {
+    let from = (center.floor() - reach).max(0.0).to_u64()
+    let to = (center.floor() + reach + 1.0).max(0.0).to_u64()
+    (from, std.num.min(to, limit))
+}
+
+/// JavaScript's `Math.round`: halves go toward positive infinity.
+priv fn round_half_up(x: f64) -> f64 { (x + 0.5).floor() }
+
+@derive(Copy, Eq)
+pub enum Region { Full, Quarter, Spot }
+
+/// A seeded mix of sand and water above a floor and a shelf. `spread` shrinks the filled area
+/// around the center without changing its density.
+pub fn World.scenario(width: u64, height: u64, occupancy: f64, seed: u32, spread: Region) -> World fails { Invalid } {
+    if !(occupancy >= 0.0 && occupancy <= 1.0) { fail Invalid { what: "occupancy" } }
+    let w = World.from_cells(width, height, Vec.filled(area(width, height)?, Cell { material: EMPTY }.pack()))?
+    let wall = Cell { material: WALL }.pack()
+    let floor = (height - 1) * width
+    for x in 0..width { w.cells[floor + x] = wall }
+    let scale = match spread { .Full => 1.0, .Quarter => 0.5, .Spot => 0.25 }
+    let across = std.num.max(portion(width, scale), 1)
+    let down = std.num.max(portion(height - 1, scale), 1)
+    let left = (width - across) / 2
+    let top = if height < 2 { 0 } else { std.num.min(portion(height, 0.05), height - 2) }
+    let bits = seed
+    for y in top..std.num.min(top + down, height - 1) {
+        for x in left..left + across {
+            bits = xorshift(bits)
+            if bits.to_f64() / 4294967296.0 >= occupancy { continue }
+            let material = if bits >> 8 & 1 == 0 { SAND } else { WATER }
+            w.cells[y * width + x] = Cell { material }.pack()
+        }
+    }
+    let shelf = portion(height, 0.62) * width
+    for x in portion(width, 0.2)..portion(width, 0.44) { w.cells[shelf + x] = wall }
+    move w
+}
+
+priv fn portion(n: u64, scale: f64) -> u64 { (n.to_f64() * scale).to_u64() }
+
+priv fn xorshift(x: u32) -> u32 {
+    let a = x ^ x << 13
+    let b = a ^ a >> 17
+    b ^ b << 5
+}

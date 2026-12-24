@@ -1,5 +1,10 @@
 import { createPixelGearKernel } from "./kernel.ts";
-import { MATERIAL, packPixel, stepPixelWorld } from "../ui-core-simd/pixel_sim.ts";
+import {
+  createPixelScenario,
+  MATERIAL,
+  packPixel,
+  stepPixelWorld,
+} from "../ui-core-simd/pixel_sim.ts";
 
 function assertEquals(actual: unknown, expected: unknown): void {
   if (JSON.stringify(actual) !== JSON.stringify(expected)) {
@@ -77,6 +82,38 @@ Deno.test("Zig Wasm kernel classifies all fracture cells into a byte mask", asyn
 
   assertEquals(result.negativeCount, 2);
   assertEquals([...result.sides], [1, 1, 0, 0, 0]);
+});
+
+Deno.test("host parameter blocks leave the Zig module's static data intact", async () => {
+  const kernel = await createPixelGearKernel({ wasmBytes });
+  const width = 128;
+  const height = 80;
+  const gear = {
+    centerX: 64,
+    centerY: 40,
+    radius: 14,
+    toothDepth: 5,
+    teeth: 9,
+    angle: 0.3,
+    angularVelocity: 0.1,
+  };
+  const source = createPixelScenario(width, height, 0.5, 5);
+
+  const expected = kernel.createWorld(source);
+  const expectedMoves = kernel.advanceGear(expected, width, height, gear);
+  const expectedCells = [...expected];
+  kernel.scanGelBoundary(
+    new Float32Array([1]),
+    new Float32Array([2]),
+    { centerX: 10, centerY: 20, cosine: 1, sine: 0 },
+    gear,
+  );
+  const actual = kernel.createWorld(source);
+  const actualMoves = kernel.advanceGear(actual, width, height, gear);
+
+  assertEquals(expectedMoves > 0, true);
+  assertEquals(actualMoves, expectedMoves);
+  assertEquals([...actual], expectedCells);
 });
 
 Deno.test("Zig SIMD world step matches the TypeScript reference across phases", async () => {

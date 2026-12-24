@@ -1,0 +1,4 @@
+.blood/
+kernel.raw.wasm
+kernel.stripped.wasm
+trace.csv

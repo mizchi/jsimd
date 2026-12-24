@@ -59,6 +59,44 @@ kept only as the differential correctness reference used by the integration test
 The experiment reuses `ui-core-simd/pixel_sim.ts` and `ui-core-simd/signals.ts`, but no gear or gel
 entry point is reachable from the normal UI comparison build.
 
+## Blood port
+
+`blood/` holds the whole engine again in the Blood language, version 0.0.22, and runs natively
+without a JavaScript host. It also covers what stays in TypeScript above: the gel lifecycle, the
+fracture connectivity, and the active-chunk solver from `ui-core-simd/pixel_active_sim.ts`. The
+browser-only Worker and WebGPU backends are not ported.
+
+- `step.blood` owns the three `u32x4` pair passes, `activity.blood` the chunks that skip them;
+- `gear.blood` owns gear geometry and particle displacement;
+- `boundary.blood` owns the `f32x4` boundary scan and the crack-side classification, which is scalar
+  here;
+- `gel.blood` and `fracture.blood` own the aggregates and how they break;
+- `world.blood` and `scene.blood` own the scenarios, the brush and the browser demo's opening scene;
+- `wasm.blood` exports the same five kernels as the Zig module. Slices cross as a pointer and a
+  length, and `blood_kernel.ts` adapts them to `PixelGearKernel`.
+
+```sh
+just run-pixel-gear-blood 600    # draw the scene in the terminal after 600 ticks
+just test-pixel-gear-blood       # rebuild kernel.wasm and compare 2,000 ticks with TypeScript and Zig
+just bench-pixel-gear-blood      # compare the full and the active-chunk solver natively
+```
+
+Open the browser demo with `?kernel=blood` to run it on this module. `blood/kernel.wasm` is
+committed, so the Deno tests and the browser build need no Blood toolchain.
+
+The replay compares every counter, a hash of all cells and the summed gel positions on each tick.
+Cells match exactly.
+
+In a shared 2.6 GHz Xeon container with Deno 2.9.10, interleaved runs of the 256 × 160 world step
+had medians of 270 µs for TypeScript, 92 µs for Zig and 102 µs for Blood. The module is 12,035 bytes
+raw and 6,337 bytes with gzip.
+
+The active-chunk solver pays off only while most of the world is asleep. Over the first 64 ticks on
+the same machine, one small heap of sand in a 512 × 320 world took 2.5 ms instead of 14.7 ms, but a
+pile filling a quarter of a 256 × 160 world took 6.7 ms instead of 3.5 ms.
+
+## Size
+
 The current optimized Zig module is 11,420 bytes raw and 7,381 bytes with gzip. It is emitted as a
-separate browser asset. Removing the TypeScript world step brings the combined JavaScript to
-10,410 bytes with gzip, under the 10.7 kB experiment budget.
+separate browser asset. The combined JavaScript, including the loader for the Blood module, is
+10,696 bytes with gzip, just under the 10.7 kB experiment budget.
