@@ -113,12 +113,12 @@ pub fn World.step_gel(w: World, mut gel: Gel, gear: Option<Gear>, options: GelOp
     let result = GelStep {}
     let next: Vec<Cluster> = Vec.with_capacity(gel.clusters.len())
     for c in move std.mem.take(mut gel.clusters) {
-        let contact = advance(mut c, w.width.to_f64(), w.height.to_f64(), gear, options)
+        let (contact, room) = advance(mut c, w.width.to_f64(), w.height.to_f64(), gear, options)
         result.checks += c.boundary.len()
         result.contacts += contact.count.to_u64()
         let breaks = contact.count > 0 && c.stress > c.strength && c.cooldown == 0 && c.cells.len() >= options.min_fragment * 2
         if breaks {
-            let fragments = fracture(mut gel.next_id, c, contact, options.min_fragment)
+            let fragments = fracture(mut gel.next_id, c, contact, room, options.min_fragment)
             if fragments.len() >= 2 {
                 next.append_move(move fragments)
                 result.fractures += 1
@@ -141,7 +141,15 @@ priv struct Impact {
     local_y: f64
 }
 
-priv fn advance(mut c: Cluster, width: f64, height: f64, gear: Option<Gear>, options: GelOptions) -> Impact {
+/// How far a cluster can still move before it meets a wall. `left` is not positive.
+@derive(Copy)
+priv struct Room {
+    left: f64
+    right: f64
+    bottom: f64
+}
+
+priv fn advance(mut c: Cluster, width: f64, height: f64, gear: Option<Gear>, options: GelOptions) -> (Impact, Room) {
     c.velocity_y += options.gravity
     c.center_x += c.velocity_x
     c.center_y += c.velocity_y
@@ -187,18 +195,20 @@ priv fn advance(mut c: Cluster, width: f64, height: f64, gear: Option<Gear>, opt
         c.angular_velocity += g.angular_velocity * 0.018
     }
 
-    if min_x < 1.0 {
-        c.center_x += 1.0 - min_x
+    let room = Room { left: 1.0 - min_x, right: width - 2.0 - max_x, bottom: height - 2.0 - max_y }
+    if room.left > 0.0 {
         c.velocity_x = c.velocity_x.abs() * 0.12
-    } else if max_x > width - 2.0 {
-        c.center_x -= max_x - (width - 2.0)
+    } else if room.right < 0.0 {
         c.velocity_x = -c.velocity_x.abs() * 0.12
     }
-    if max_y > height - 2.0 {
-        c.center_y -= max_y - (height - 2.0)
+    if room.bottom < 0.0 {
         c.velocity_y = -c.velocity_y.abs() * 0.08
         c.velocity_x *= 0.82
         c.angular_velocity *= 0.82
     }
-    impact
+    let wall_x = if room.left > 0.0 { room.left } else { room.right.min(0.0) }
+    let wall_y = room.bottom.min(0.0)
+    c.center_x += wall_x
+    c.center_y += wall_y
+    (impact, Room { left: room.left - wall_x, right: room.right - wall_x, bottom: room.bottom - wall_y })
 }

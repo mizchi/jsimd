@@ -162,6 +162,22 @@ test "The gear cannot push a gel past a wall or the floor" {
     }
 }
 
+test "Fragments of a gel that breaks at a wall start inside the world" {
+    let w = World.new(64, 48)?
+    for (x, y, gear_x, gear_y) in [(5.5f64, 20.0f64, 17.0f64, 20.0f64), (57.5, 20.0, 46.0, 20.0), (30.0, 42.5, 30.0, 32.0)] {
+        let gel = Gel.new()
+        let _ = gel.add_block(x, y, 10, 8, 0.1)?
+        let pusher = Gear { center_x: gear_x, center_y: gear_y, tooth_depth: 0.0, ..GEAR }
+        assert w.step_gel(mut gel, .Some(pusher), STILL)?.fractures == 1
+        for c in gel.clusters {
+            for i in 0..c.cells.len() {
+                let cell_x = c.center_x + c.cells.x[i].to_f64()
+                assert cell_x > 0.999 && cell_x < 62.001 && c.center_y + c.cells.y[i].to_f64() < 46.001
+            }
+        }
+    }
+}
+
 test "Gel rejects empty shapes and options that are not finite" {
     let gel = Gel.new()
     assert (try gel.add_block(0.0, 0.0, 0, 4, 1.0)) is .Err(_)

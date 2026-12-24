@@ -5,7 +5,7 @@ priv const MIN_CHIP: u64 = 4
 
 /// Splits `c` along a crack through its contact point. Returns no fragments when either side
 /// would be smaller than `min_fragment`, and the caller keeps the cluster whole.
-priv fn fracture(mut next_id: u32, c: Cluster, at: Impact, min_fragment: u64) -> Vec<Cluster> {
+priv fn fracture(mut next_id: u32, c: Cluster, at: Impact, room: Room, min_fragment: u64) -> Vec<Cluster> {
     let cos = c.angle.cos()
     let sin = c.angle.sin()
     let nx = at.normal_x * cos + at.normal_y * sin
@@ -31,8 +31,12 @@ priv fn fracture(mut next_id: u32, c: Cluster, at: Impact, min_fragment: u64) ->
     near.append(far_chips)
     far.append(near_chips)
     let fragments: Vec<Cluster> = []
-    for part in components(near) { fragments.push(fragment(mut next_id, c, part, -1.0, nx, ny)) }
-    for part in components(far) { fragments.push(fragment(mut next_id, c, part, 1.0, nx, ny)) }
+    for (side, cells) in [(-1.0f64, move near), (1.0, move far)] {
+        // The halves start slightly apart, but no farther than the walls allow.
+        let apart_x = (at.normal_x * side * 1.35).min(room.right).max(room.left)
+        let apart_y = (at.normal_y * side * 1.35).min(room.bottom)
+        for part in components(cells) { fragments.push(fragment(mut next_id, c, part, side, apart_x, apart_y)) }
+    }
     move fragments
 }
 
@@ -51,7 +55,7 @@ priv fn sort_chips(side: Points) -> (Points, Points) {
     (move solid, move chips)
 }
 
-priv fn fragment(mut next_id: u32, parent: Cluster, part: Points, side: f64, nx: f64, ny: f64) -> Cluster {
+priv fn fragment(mut next_id: u32, parent: Cluster, part: Points, side: f64, apart_x: f64, apart_y: f64) -> Cluster {
     let sum_x = 0.0f64
     let sum_y = 0.0f64
     for i in 0..part.len() {
@@ -68,9 +72,6 @@ priv fn fragment(mut next_id: u32, parent: Cluster, part: Points, side: f64, nx:
     let sin = parent.angle.sin()
     let offset_x = middle_x * cos - middle_y * sin
     let offset_y = middle_x * sin + middle_y * cos
-    // The halves start slightly apart so that they do not touch along the crack.
-    let apart_x = (nx * cos - ny * sin) * side * 1.35
-    let apart_y = (nx * sin + ny * cos) * side * 1.35
     let base = cluster(
         mut next_id, move cells, parent.center_x + offset_x + apart_x, parent.center_y + offset_y + apart_y,
         parent.strength * 2.2,

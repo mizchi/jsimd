@@ -94,6 +94,31 @@ Deno.test("a gear cannot push a gel past a wall or the floor", async () => {
   }
 });
 
+Deno.test("fragments of a gel that breaks at a wall start inside the world", async () => {
+  const kernel = await kernelPromise;
+  for (
+    const [x, y, gearX, gearY] of [
+      [5.5, 20, 17, 20],
+      [57.5, 20, 46, 20],
+      [30, 42.5, 30, 32],
+    ] as const
+  ) {
+    const gel = createPixelGelBlock(x, y, 10, 8, { strength: 0.1 });
+    const pusher = { ...gear, centerX: gearX, centerY: gearY, toothDepth: 0 };
+
+    const result = stepPixelGel(kernel, [gel], 64, 48, pusher, { gravity: 0 });
+
+    assertEquals(result.fractures, 1);
+    for (const { cells, centerX, centerY } of result.clusters) {
+      for (let index = 0; index < cells.length; index += 2) {
+        const cellX = centerX + cells[index]!;
+        const cellY = centerY + cells[index + 1]!;
+        assertEquals([cellX > 0.999, cellX < 62.001, cellY < 46.001], [true, true, true]);
+      }
+    }
+  }
+});
+
 Deno.test("a weak bonded gel fractures locally under a rotating gear", async () => {
   const kernel = await kernelPromise;
   const gel = createPixelGelBlock(29, 20, 10, 8, { strength: 0.1 });
