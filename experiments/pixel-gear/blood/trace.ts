@@ -1,5 +1,5 @@
 // Replays the browser demo's opening scene with the TypeScript lifecycle and the Zig kernel, and
-// compares it with the CSV that `blood run pixel.main -- TICKS --trace` writes to stdin.
+// compares it with the CSV on stdin, written by `blood run pixel.main -- TICKS --trace`.
 import { advancePixelGear, type PixelGearState } from "../gear.ts";
 import { createPixelGelBlob, stepPixelGel } from "../gel.ts";
 import { createPixelGearKernel } from "../kernel.ts";

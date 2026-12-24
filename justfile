@@ -316,7 +316,8 @@ build-pixel-gear-blood:
 
 # Replays the browser scene natively and compares every tick with the TypeScript and Zig engine.
 test-pixel-gear-blood: build-pixel-gear-blood
-    cd experiments/pixel-gear/blood && blood run --release pixel.main -- 2000 --trace | deno run -A trace.ts
+    cd experiments/pixel-gear/blood && blood run --release pixel.main -- 2000 --trace > trace.csv
+    cd experiments/pixel-gear/blood && deno run -A trace.ts < trace.csv
     deno test -A experiments/pixel-gear/blood_test.ts
 
 run-pixel-gear-blood ticks="600":

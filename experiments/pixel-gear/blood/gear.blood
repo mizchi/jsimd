@@ -57,7 +57,8 @@ priv fn covers(g: Wheel, x: i32, y: i32) -> bool {
     let reach = g.radius + g.depth
     if distance > reach * reach { return false }
     let wave = (((dy.atan2(dx) - g.angle) * g.teeth).cos() + 1.0) * 0.5
-    let edge = g.radius + g.depth * (wave * wave * (wave * wave))
+    let square = wave * wave
+    let edge = g.radius + g.depth * square * square
     distance <= edge * edge
 }
 

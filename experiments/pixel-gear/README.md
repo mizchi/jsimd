@@ -89,7 +89,7 @@ Cells match exactly.
 
 In a shared 2.6 GHz Xeon container with Deno 2.9.10, interleaved runs of the 256 × 160 world step
 had medians of 270 µs for TypeScript, 92 µs for Zig and 102 µs for Blood. The module is 12,035 bytes
-raw and 6,336 bytes with gzip.
+raw and 6,337 bytes with gzip.
 
 The active-chunk solver pays off only while most of the world is asleep. Over the first 64 ticks on
 the same machine, one small heap of sand in a 512 × 320 world took 2.5 ms instead of 14.7 ms, but a

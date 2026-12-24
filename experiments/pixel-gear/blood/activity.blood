@@ -1,8 +1,8 @@
 namespace pixel
 
-/// Ticks a chunk stays awake after the last write in or next to it. Each parity visits different
-/// pairs, so a chunk may sleep only after both have found nothing to move.
-priv const HOT: u8 = 2
+/// The heat of a chunk after a write in or next to it: one bit for each parity that has not looked
+/// at it since. Each parity visits different pairs, so a chunk sleeps only once both have.
+priv const HOT: u8 = 3
 
 /// The chunks of a world that still need stepping. It knows nothing of materials: whoever writes
 /// cells outside `World.step_active` wakes the chunks they touched.
@@ -19,10 +19,11 @@ pub struct Activity {
     priv moves: u64 = 0
 }
 
-/// Creates a schedule with every chunk asleep. `chunk` is the side of a square chunk in cells.
+/// Creates a schedule with every chunk asleep. `chunk` is the side of a square chunk in cells. It
+/// must be at least 2: one tick can carry a change two cells far, and only neighbors are woken.
 pub fn Activity.new(width: u64, height: u64, chunk: u64) -> Activity fails { Invalid } {
     let _ = area(width, height)?
-    if chunk == 0 { fail Invalid { what: "chunk size" } }
+    if chunk < 2 { fail Invalid { what: "chunk size" } }
     let columns = (width - 1) / chunk + 1
     let rows = (height - 1) / chunk + 1
     let count = columns * rows
@@ -99,6 +100,7 @@ pub fn World.step_active(mut w: World, mut a: Activity, phase: u64) -> u64 fails
     std.slice.fill(mut a.next, 0)
     std.slice.fill(mut a.woken, false)
     let parity = phase & 1
+    let unseen: u8 = if parity == 0 { 2 } else { 1 }
     let count = a.current.len()
     for i in 0..count {
         if a.current[i] != 0 { pass_vertical(mut w.cells, w.width, w.height, parity, a.span(i), mut a) }
@@ -110,7 +112,7 @@ pub fn World.step_active(mut w: World, mut a: Activity, phase: u64) -> u64 fails
         if a.current[i] != 0 { pass_horizontal(mut w.cells, w.width, parity, a.span(i), mut a) }
     }
     for i in 0..count {
-        if a.next[i] == 0 && a.current[i] > 1 { a.next[i] = a.current[i] - 1 }
+        if a.next[i] == 0 { a.next[i] = a.current[i] & unseen }
     }
     std.mem.swap(mut a.current, mut a.next)
     a.moves

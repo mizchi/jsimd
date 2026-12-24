@@ -70,7 +70,7 @@ test "World SIMD passes match the scalar rules at every width and phase" {
 
 test "Active chunks match a full scan for any chunk size when all start awake" {
     let bits: u32 = 0x51f15e5d
-    for chunk in [1u64, 2, 3, 5, 8, 32] {
+    for chunk in [2u64, 3, 5, 8, 32] {
         for (width, height) in [(1u64, 9u64), (7, 1), (13, 11), (40, 33)] {
             let full = random_world(width, height, mut bits)?
             let sparse = World.from_cells(width, height, full.cells.clone())?
@@ -105,6 +105,32 @@ test "Active chunks follow localized falling sand and let the rest sleep" {
     }
 }
 
+test "Active chunks match a full scan through edits and phases in any order" {
+    let bits: u32 = 0x9e3779b9
+    for chunk in [2u64, 3, 5] {
+        for _ in 0..100 {
+            bits = xorshift(bits)
+            let (width, height) = (3 + (bits & 15).to_u64(), 3 + (bits >> 4 & 15).to_u64())
+            let full = random_world(width, height, mut bits)?
+            let sparse = World.from_cells(width, height, full.cells.clone())?
+            let activity = Activity.new(width, height, chunk)?
+            activity.wake_rect((0.0, 0.0), (width.to_f64(), height.to_f64()))?
+            for _ in 0..60 {
+                bits = xorshift(bits)
+                if bits & 3 == 0 {
+                    let i = (bits >> 8).to_u64() % (width * height)
+                    full.cells[i] = bits >> 4 & 3
+                    sparse.cells[i] = full.cells[i]
+                    activity.wake((i % width).to_f64(), (i / width).to_f64())?
+                }
+                let phase = (bits >> 6 & 1).to_u64()
+                assert sparse.step_active(mut activity, phase)? == full.step(phase)
+                assert sparse.cells == full.cells
+            }
+        }
+    }
+}
+
 test "A chunk neighborhood cools after two idle ticks and a brush wakes it again" {
     let w = World.new(96, 64)?
     let activity = Activity.new(96, 64, 32)?
@@ -120,8 +146,9 @@ test "A chunk neighborhood cools after two idle ticks and a brush wakes it again
     assert activity.active() == 4
 }
 
-test "Activity rejects a zero chunk, a non-finite point and a world of another shape" {
+test "Activity rejects a chunk below two cells, a non-finite point and a world of another shape" {
     assert (try Activity.new(8, 8, 0)) is .Err(_)
+    assert (try Activity.new(8, 8, 1)) is .Err(_)
     assert (try Activity.new(0, 8, 4)) is .Err(_)
     let activity = Activity.new(8, 8, 4)?
     assert (try activity.wake(std.f64.NAN, 0.0)) is .Err(_)

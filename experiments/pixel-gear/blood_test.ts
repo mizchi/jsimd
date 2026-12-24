@@ -69,6 +69,21 @@ Deno.test("Blood world step matches the TypeScript reference at every vector tai
   }
 });
 
+Deno.test("Blood gear rounds a tooth edge like Zig", () => {
+  // The cell lies on the edge itself, where another order of multiplication excludes it.
+  const edge = {
+    centerX: 0,
+    centerY: 0,
+    radius: 1.7879873514175415,
+    toothDepth: 0.3333333432674408,
+    teeth: 3,
+    angle: 0.7850648164749146,
+    angularVelocity: 0,
+  };
+  assertEquals(zig.containsGearCell(edge, 1, 1), true);
+  assertEquals(blood.containsGearCell(edge, 1, 1), true);
+});
+
 Deno.test("Blood gear moves the same cells as Zig in both directions", () => {
   const source = createPixelScenario(96, 64, 0.5, 5);
   for (const angularVelocity of [0.05, -0.12, 0.3]) {
