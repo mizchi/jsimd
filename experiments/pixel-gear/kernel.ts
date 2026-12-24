@@ -2,10 +2,12 @@ import type { PixelGearState } from "./gear.ts";
 
 const PAGE_BYTES = 65_536;
 const MEMORY_PAGES = 64;
-const GEAR_PARAMS_PTR = PAGE_BYTES;
+/** The Zig module's stack and static data, matching `--initial-memory` in its build. */
+const MODULE_BYTES = PAGE_BYTES * 2;
+const GEAR_PARAMS_PTR = MODULE_BYTES;
 const BOUNDARY_PARAMS_PTR = GEAR_PARAMS_PTR + 64;
 const BOUNDARY_RESULT_PTR = BOUNDARY_PARAMS_PTR + 64;
-const WORLD_PTR = PAGE_BYTES * 2;
+const WORLD_PTR = MODULE_BYTES + PAGE_BYTES;
 
 interface PixelGearWasmExports extends WebAssembly.Exports {
   readonly gear_contains: (gearParamsPtr: number, cellX: number, cellY: number) => number;
