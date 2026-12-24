@@ -1,0 +1,187 @@
+namespace pixel
+
+priv const GEAR: Gear = Gear { center_x: 20.0, center_y: 20.0, radius: 8.0, tooth_depth: 3.0, teeth: 10, angular_velocity: 0.3 }
+priv const STILL: GelOptions = GelOptions { gravity: 0.0 }
+
+/// The scan one cell at a time, without the circle test that lets the vector path skip the gear.
+priv fn ref_scan(xs: [f32], ys: [f32], pose: Pose, gear: Option<Wheel>) -> Contact {
+    let c = Contact {}
+    for i in 0..xs.len() {
+        let wx = pose.x + xs[i] * pose.cos - ys[i] * pose.sin
+        let wy = pose.y + xs[i] * pose.sin + ys[i] * pose.cos
+        c.min_x = c.min_x.min(wx)
+        c.max_x = c.max_x.max(wx)
+        c.max_y = c.max_y.max(wy)
+        if gear is .Some(g) { touch(mut c, g, wx, wy, xs[i], ys[i]) }
+    }
+    c
+}
+
+priv fn fields(c: Contact) -> [f32; 11] {
+    [
+        c.count.to_f32(), c.min_x, c.max_x, c.max_y, c.push_x, c.push_y, c.normal_x, c.normal_y, c.local_x, c.local_y, c.stress,
+    ]
+}
+
+test "Gel boundary scan matches the scalar transform for vectors and tails" {
+    let bits: u32 = 0x2545f491
+    let touched: u32 = 0
+    for count in 0..=33 {
+        for turn in 0..8 {
+            let p = Points {}
+            for _ in 0..count {
+                bits = xorshift(bits)
+                p.push((bits & 63).to_f32() * 0.5 - 16.0, (bits >> 6 & 63).to_f32() * 0.5 - 16.0)
+            }
+            let angle = turn.to_f32() * 0.9
+            let pose = Pose { x: 24.0, y: 17.5, cos: angle.cos(), sin: angle.sin() }
+            let spin = if turn & 1 == 0 { 0.3f32 } else { -0.3 }
+            let none: Option<Wheel> = .None
+            for gear in [none, .Some(Wheel { spin, ..wheel(GEAR) })] {
+                let found = scan(p.x, p.y, pose, gear)
+                assert fields(found) == fields(ref_scan(p.x, p.y, pose, gear))
+                touched += found.count
+            }
+        }
+    }
+    assert touched > 1000
+}
+
+test "A crack marks every cell by its side" {
+    let xs = [-100.0f32, -50.0, 50.0, 100.0, 120.0]
+    let sides = [9u8; 5]
+    let crack = Crack { nx: 1.0, ny: 0.0, tx: 0.0, ty: 1.0, offset: 0.0, id: 1 }
+    assert split(xs, [0.0f32; 5], mut sides, crack) == 2
+    assert sides == [1, 1, 0, 0, 0]
+}
+
+test "Steady motion checks only the boundary" {
+    let w = World.new(64, 48)?
+    let gel = Gel.new()
+    let block = gel.add_block(20.0, 10.0, 8, 6, 10.0)?
+    assert gel.clusters[block].cells.len() == 48
+    assert w.step_gel(mut gel, .None, STILL)? == GelStep { checks: 24, contacts: 0, fractures: 0 }
+    let blob = gel.add_blob(20.0, 10.0, 9.0, 6.0, 18.0)?
+    assert gel.clusters[blob].cells.len() > 100
+    assert gel.clusters[blob].boundary.len() < gel.clusters[blob].cells.len()
+}
+
+test "The gear breaks a weak gel and only shoves a strong one" {
+    let w = World.new(64, 48)?
+    let weak = Gel.new()
+    let _ = weak.add_block(29.0, 20.0, 10, 8, 0.1)?
+    let broken = w.step_gel(mut weak, .Some(GEAR), STILL)?
+    assert broken.contacts > 0
+    assert broken.fractures == 1
+    assert weak.clusters.len() == 2
+    assert weak.cell_count() == 80
+    // The parent was cluster 1. Its fragments get fresh ids and a rest before they can break again.
+    assert (weak.clusters[0].id, weak.clusters[1].id) == (2, 3)
+    assert weak.clusters[0].cooldown == 24
+
+    let strong = Gel.new()
+    let _ = strong.add_block(29.0, 20.0, 10, 8, 10000.0)?
+    let shoved = w.step_gel(mut strong, .Some(GEAR), STILL)?
+    assert shoved.contacts == broken.contacts
+    assert shoved.fractures == 0
+    assert strong.clusters.len() == 1
+    assert strong.clusters[0].center_x > 29.0
+}
+
+test "Repeated fractures keep every cell in connected fragments with thin boundaries" {
+    let w = World.new(64, 48)?
+    let gel = Gel.new()
+    let _ = gel.add_blob(29.0, 20.0, 18.0, 12.0, 0.1)?
+    let cells = gel.cell_count()
+    let fractures: u64 = 0
+    for _ in 0..2 {
+        for i in 0..gel.clusters.len() {
+            gel.clusters[i].center_x = 29.0
+            gel.clusters[i].center_y = 20.0
+            gel.clusters[i].strength = 0.1
+            gel.clusters[i].stress = 10.0
+            gel.clusters[i].cooldown = 0
+        }
+        fractures += w.step_gel(mut gel, .Some(GEAR), GelOptions { min_fragment: 20, ..STILL })?.fractures
+    }
+    assert fractures >= 2
+    assert gel.cell_count() == cells
+    let boundary: u64 = 0
+    for c in gel.clusters {
+        boundary += c.boundary.len()
+        assert c.cells.len() >= MIN_CHIP
+        assert components(c.cells).len() == 1
+    }
+    assert boundary * 2 < cells
+}
+
+test "A crack is ragged rather than straight" {
+    let w = World.new(64, 48)?
+    let gel = Gel.new()
+    let _ = gel.add_block(29.0, 20.0, 24, 18, 0.1)?
+    assert w.step_gel(mut gel, .Some(GEAR), STILL)?.fractures == 1
+    let left = if gel.clusters[0].center_x < gel.clusters[1].center_x { 0u64 } else { 1 }
+    let c = gel.clusters[left].clone()
+    let edge = [std.f64.NEG_INFINITY; 48]
+    for i in 0..c.cells.len() {
+        let row = (c.center_y + c.cells.y[i].to_f64()).round().to_u64()
+        edge[row] = edge[row].max(c.center_x + c.cells.x[i].to_f64())
+    }
+    let (right, back) = (0u32, 0u32)
+    for row in 1..48 {
+        if !edge[row].is_finite() || !edge[row - 1].is_finite() { continue }
+        if edge[row] - edge[row - 1] > 0.5 { right += 1 }
+        if edge[row] - edge[row - 1] < -0.5 { back += 1 }
+    }
+    assert right > 0 && back > 0
+}
+
+test "Gel stays inside the side walls and the floor" {
+    let w = World.new(64, 48)?
+    let gel = Gel.new()
+    let _ = gel.add_block(3.0, 40.0, 8, 6, 10.0)?
+    let _ = gel.add_block(61.0, 40.0, 8, 6, 10.0)?
+    gel.clusters[0].velocity_x = -3.0
+    gel.clusters[1].velocity_x = 3.0
+    for _ in 0..200 { let _ = w.step_gel(mut gel, .None, GelOptions {})? }
+    for c in gel.clusters {
+        assert c.center_x - 3.5 > 0.9 && c.center_x + 3.5 < 62.1
+        assert (c.center_y + 2.5 - 46.0).abs() < 0.2
+    }
+}
+
+test "Gel rejects empty shapes and options that are not finite" {
+    let gel = Gel.new()
+    assert (try gel.add_block(0.0, 0.0, 0, 4, 1.0)) is .Err(_)
+    assert (try gel.add_blob(0.0, 0.0, 0.5, 4.0, 1.0)) is .Err(_)
+    assert (try gel.add_block(0.0, 0.0, 4, 4, 0.0)) is .Err(_)
+    assert (try gel.add_block(std.f64.NAN, 0.0, 4, 4, 1.0)) is .Err(_)
+    let w = World.new(8, 8)?
+    assert (try w.step_gel(mut gel, .None, GelOptions { gravity: std.f64.INFINITY })) is .Err(_)
+    assert (try w.step_gel(mut gel, .None, GelOptions { min_fragment: 0 })) is .Err(_)
+}
+
+/// The reference run of `trace.ts` around its three fractures: tick, contacts so far, clusters and the
+/// hash of the cells.
+priv const TRACE: [(u64, u64, u64, u32); 4] = [
+    (1, 0, 1, 788474916), (60, 156, 2, 1328362060), (84, 5610, 5, 3603658702), (600, 7306, 5, 1474989818),
+]
+
+test "The demo scene reproduces the TypeScript and Zig engine" {
+    let scene = Scene.new()?
+    let contacts: u64 = 0
+    for (tick, touched, clusters, cells) in TRACE {
+        while scene.tick < tick { contacts += scene.step()?.gel.contacts }
+        assert (contacts, scene.gel.clusters.len(), hash(scene.world.cells)) == (touched, clusters, cells)
+    }
+    assert scene.gel.cell_count() == 3157
+    let sums = [0.0f64; 3]
+    for c in scene.gel.clusters {
+        sums[0] += c.center_x
+        sums[1] += c.center_y
+        sums[2] += c.angle
+    }
+    let expected = [1601.8895397487627f64, 1517.2529834827913, 2.9619455027758024]
+    for i in 0..3 { assert (sums[i] - expected[i]).abs() < 1e-9 }
+    assert scene.draw().len() == 129 * 40
+}

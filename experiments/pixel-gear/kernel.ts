@@ -4,12 +4,12 @@ const PAGE_BYTES = 65_536;
 const MEMORY_PAGES = 64;
 /** The Zig module's stack and static data, matching `--initial-memory` in its build. */
 const MODULE_BYTES = PAGE_BYTES * 2;
-const GEAR_PARAMS_PTR = MODULE_BYTES;
-const BOUNDARY_PARAMS_PTR = GEAR_PARAMS_PTR + 64;
-const BOUNDARY_RESULT_PTR = BOUNDARY_PARAMS_PTR + 64;
-const WORLD_PTR = MODULE_BYTES + PAGE_BYTES;
+/** Offsets into the host region, which starts with the gear parameters. */
+const BOUNDARY_PARAMS_OFFSET = 64;
+const BOUNDARY_RESULT_OFFSET = 128;
+const WORLD_OFFSET = PAGE_BYTES;
 
-interface PixelGearWasmExports extends WebAssembly.Exports {
+export interface PixelGearWasmExports extends WebAssembly.Exports {
   readonly gear_contains: (gearParamsPtr: number, cellX: number, cellY: number) => number;
   readonly advance_gear: (
     cellsPtr: number,
@@ -80,31 +80,40 @@ export interface PixelGelFractureClassification {
 }
 
 /**
- * Checked host boundary for the freestanding Zig leaf kernel. The Wasm side
- * owns no allocator; every pointer refers to this host-owned linear memory.
+ * Checked host boundary for a leaf kernel. Every pointer passed to Wasm lies in
+ * `[base, limit)`, a region of linear memory that only the host writes to.
  */
 export class PixelGearKernel {
   readonly memory: WebAssembly.Memory;
   readonly #exports: PixelGearWasmExports;
+  readonly #base: number;
+  readonly #limit: number;
   #worldLength = 0;
 
-  constructor(memory: WebAssembly.Memory, exports: PixelGearWasmExports) {
+  constructor(
+    memory: WebAssembly.Memory,
+    exports: PixelGearWasmExports,
+    base = MODULE_BYTES,
+    limit = memory.buffer.byteLength,
+  ) {
     this.memory = memory;
     this.#exports = exports;
+    this.#base = base;
+    this.#limit = limit;
   }
 
   createWorld(source: Uint32Array): Uint32Array {
-    const end = WORLD_PTR + source.byteLength;
+    const end = this.#base + WORLD_OFFSET + source.byteLength;
     this.#assertCapacity(end);
     this.#worldLength = source.length;
-    const world = new Uint32Array(this.memory.buffer, WORLD_PTR, source.length);
+    const world = new Uint32Array(this.memory.buffer, this.#base + WORLD_OFFSET, source.length);
     world.set(source);
     return world;
   }
 
   containsGearCell(gear: PixelGearState, x: number, y: number): boolean {
-    this.#writeGear(GEAR_PARAMS_PTR, gear);
-    return this.#exports.gear_contains(GEAR_PARAMS_PTR, x, y) !== 0;
+    this.#writeGear(this.#base, gear);
+    return this.#exports.gear_contains(this.#base, x, y) !== 0;
   }
 
   advanceGear(
@@ -114,8 +123,8 @@ export class PixelGearKernel {
     gear: PixelGearState,
   ): number {
     this.#validateWorld(cells, width, height);
-    this.#writeGear(GEAR_PARAMS_PTR, gear);
-    return this.#exports.advance_gear(WORLD_PTR, width, height, GEAR_PARAMS_PTR);
+    this.#writeGear(this.#base, gear);
+    return this.#exports.advance_gear(this.#base + WORLD_OFFSET, width, height, this.#base);
   }
 
   stepWorld(cells: Uint32Array, width: number, height: number, phase: number): number {
@@ -123,7 +132,7 @@ export class PixelGearKernel {
     if (!Number.isSafeInteger(phase) || phase < 0) {
       throw new RangeError("pixel world phase must be a non-negative safe integer");
     }
-    return this.#exports.step_pixel_world(WORLD_PTR, width, height, phase);
+    return this.#exports.step_pixel_world(this.#base + WORLD_OFFSET, width, height, phase);
   }
 
   scanGelBoundary(
@@ -142,18 +151,20 @@ export class PixelGearKernel {
     new Float32Array(this.memory.buffer, localXPtr, localX.length).set(localX);
     new Float32Array(this.memory.buffer, localYPtr, localY.length).set(localY);
 
-    const params = new Float32Array(this.memory.buffer, BOUNDARY_PARAMS_PTR, 11);
+    const paramsPtr = this.#base + BOUNDARY_PARAMS_OFFSET;
+    const resultPtr = this.#base + BOUNDARY_RESULT_OFFSET;
+    const params = new Float32Array(this.memory.buffer, paramsPtr, 11);
     params.set([transform.centerX, transform.centerY, transform.cosine, transform.sine]);
     if (gear === null) params.fill(0, 4);
-    else this.#writeGear(BOUNDARY_PARAMS_PTR + 4 * Float32Array.BYTES_PER_ELEMENT, gear);
+    else this.#writeGear(paramsPtr + 4 * Float32Array.BYTES_PER_ELEMENT, gear);
     const contacts = this.#exports.scan_gel_boundary(
       localXPtr,
       localYPtr,
       localX.length,
-      BOUNDARY_PARAMS_PTR,
-      BOUNDARY_RESULT_PTR,
+      paramsPtr,
+      resultPtr,
     );
-    const output = new Float32Array(this.memory.buffer, BOUNDARY_RESULT_PTR, 10);
+    const output = new Float32Array(this.memory.buffer, resultPtr, 10);
     return {
       checks: localX.length,
       contacts,
@@ -199,7 +210,7 @@ export class PixelGearKernel {
       localX[index] = cells[index * 2]!;
       localY[index] = cells[index * 2 + 1]!;
     }
-    new Float32Array(this.memory.buffer, BOUNDARY_PARAMS_PTR, 6).set([
+    new Float32Array(this.memory.buffer, this.#base + BOUNDARY_PARAMS_OFFSET, 6).set([
       plane.normalX,
       plane.normalY,
       plane.tangentX,
@@ -212,7 +223,7 @@ export class PixelGearKernel {
       localYPtr,
       sidesPtr,
       count,
-      BOUNDARY_PARAMS_PTR,
+      this.#base + BOUNDARY_PARAMS_OFFSET,
     );
     const sides = new Uint8Array(this.memory.buffer, sidesPtr, count).slice();
     return { negativeCount, sides };
@@ -233,33 +244,38 @@ export class PixelGearKernel {
   #validateWorld(cells: Uint32Array, width: number, height: number): void {
     if (
       !Number.isSafeInteger(width) || !Number.isSafeInteger(height) || width <= 0 || height <= 0 ||
-      cells.buffer !== this.memory.buffer || cells.byteOffset !== WORLD_PTR ||
+      cells.buffer !== this.memory.buffer || cells.byteOffset !== this.#base + WORLD_OFFSET ||
       cells.length !== this.#worldLength || cells.length !== width * height
-    ) throw new RangeError("pixel world must be created by this Zig kernel");
+    ) throw new RangeError("pixel world must be created by this kernel");
   }
 
   #assertCapacity(end: number): void {
-    if (!Number.isSafeInteger(end) || end > this.memory.buffer.byteLength) {
+    if (!Number.isSafeInteger(end) || end > this.#limit) {
       throw new RangeError("pixel gear kernel host memory capacity exceeded");
     }
   }
 
   #scratchStart(): number {
-    return align16(WORLD_PTR + this.#worldLength * Uint32Array.BYTES_PER_ELEMENT);
+    return align16(this.#base + WORLD_OFFSET + this.#worldLength * Uint32Array.BYTES_PER_ELEMENT);
   }
+}
+
+/** Fetches a kernel module unless the caller already holds its bytes. */
+export async function loadKernelBytes(
+  options: PixelGearKernelOptions,
+  url: URL,
+): Promise<BufferSource> {
+  if (options.wasmBytes !== undefined) return options.wasmBytes;
+  const response = await fetch(url);
+  if (!response.ok) throw new Error(`failed to load ${url}: ${response.status}`);
+  return response.arrayBuffer();
 }
 
 export async function createPixelGearKernel(
   options: PixelGearKernelOptions = {},
 ): Promise<PixelGearKernel> {
   const memory = new WebAssembly.Memory({ initial: MEMORY_PAGES, maximum: MEMORY_PAGES });
-  let bytes: BufferSource;
-  if (options.wasmBytes !== undefined) bytes = options.wasmBytes;
-  else {
-    const response = await fetch(new URL("./zig/kernel.wasm", import.meta.url));
-    if (!response.ok) throw new Error(`failed to load Zig kernel: ${response.status}`);
-    bytes = await response.arrayBuffer();
-  }
+  const bytes = await loadKernelBytes(options, new URL("./zig/kernel.wasm", import.meta.url));
   const { instance } = await WebAssembly.instantiate(bytes, { env: { memory } });
   const exports = instance.exports as PixelGearWasmExports;
   for (

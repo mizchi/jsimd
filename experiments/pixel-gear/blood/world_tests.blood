@@ -1,0 +1,107 @@
+namespace pixel
+
+test "Cells keep the material in the low byte" {
+    let cell = Cell { material: WATER, temperature: 211, flags: 0xa5, variant: 0x7e }
+    assert cell.pack() == 0x7ea5d303
+    assert Cell.unpack(cell.pack()) == cell
+    assert Cell { material: EMPTY }.pack() == 0x8000
+}
+
+test "Sand sinks through water, and a wall holds it up" {
+    let sand = Cell { material: SAND }.pack()
+    let water = Cell { material: WATER }.pack()
+    let wall = Cell { material: WALL }.pack()
+    let w = World.from_cells(1, 2, [sand, water])?
+    assert w.step(0) == 1
+    assert w.cells == [water, sand]
+    let held = World.from_cells(1, 2, [sand, wall])?
+    assert held.step(0) == 0
+    assert held.cells == [sand, wall]
+}
+
+test "Scenarios separate occupancy from locality" {
+    let full = World.scenario(128, 80, 0.25, 123, .Full)?.count()
+    let spot = World.scenario(128, 80, 0.25, 123, .Spot)?.count()
+    assert spot[SAND.to_u64()] < full[SAND.to_u64()]
+    assert spot[WATER.to_u64()] < full[WATER.to_u64()]
+    assert spot[WALL.to_u64()] == full[WALL.to_u64()]
+    // Counts from createPixelScenario(128, 80, 0.25, 123, "full").
+    assert (full[0], full[1], full[2], full[3]) == (7601, 159, 1273, 1207)
+}
+
+test "A stroke between two samples has no gaps" {
+    let w = World.new(12, 5)?
+    w.paint_line((1.0, 1.0), (10.0, 3.0), 0.0, SAND)?
+    for x in 1..=10 {
+        let y = round_half_up(1.0 + (x - 1).to_f64() * 2.0 / 9.0).to_u64()
+        assert w.cells[y * 12 + x] & 255 == 2
+    }
+    assert w.count()[SAND.to_u64()] == 10
+}
+
+test "A brush is clipped to the world, and one far outside paints nothing" {
+    let w = World.new(6, 4)?
+    w.paint_circle(-1.0, -1.0, 2.5, WATER)?
+    assert w.count()[WATER.to_u64()] == 3
+    w.paint_circle(-1e300, 1e300, 5.0, SAND)?
+    assert w.count()[SAND.to_u64()] == 0
+    assert (try w.paint_circle(0.0, 0.0, -1.0, SAND)) is .Err(_)
+    assert (try w.paint_line((0.0, 0.0), (std.f64.INFINITY, 0.0), 1.0, SAND)) is .Err(_)
+}
+
+test "Stepping conserves every material" {
+    let w = World.scenario(61, 47, 0.4, 7, .Full)?
+    let before = w.count()
+    for phase in 0..200 { let _ = w.step(phase) }
+    assert w.count() == before
+}
+
+test "A world needs a cell for every position" {
+    assert (try World.new(0, 4)) is .Err(_)
+    assert (try World.new(0x1_0000_0000, 0x1_0000_0000)) is .Err(_)
+    assert (try World.from_cells(2, 2, [0, 0, 0])) is .Err(_)
+}
+
+priv const TEETH: Gear = Gear { center_x: 20.0, center_y: 17.0, radius: 7.0, tooth_depth: 3.0, teeth: 10, angular_velocity: 0.16 }
+
+test "A turning gear moves a cell out of its way with its metadata" {
+    let gear = TEETH
+    let turned = Gear { angle: gear.angular_velocity, ..gear }
+    let w = World.new(40, 32)?
+    let source: Option<u64> = .None
+    for i in 0..w.cells.len() {
+        let (x, y) = ((i % 40).to_i32(), (i / 40).to_i32())
+        if source.is_none() && !gear.contains(x, y) && turned.contains(x, y) { source = .Some(i) }
+    }
+    let .Some(at) = source else { assert false; return }
+    let sand = Cell { material: SAND, temperature: 200, flags: 7, variant: 11 }.pack()
+    w.cells[at] = sand
+    assert w.turn(mut gear)? == 1
+    assert gear == turned
+    assert w.cells[at] == 0
+    let found: u64 = 0
+    for i in 0..w.cells.len() {
+        if w.cells[i] == 0 { continue }
+        assert w.cells[i] == sand
+        assert !gear.contains((i % 40).to_i32(), (i / 40).to_i32())
+        found += 1
+    }
+    assert found == 1
+}
+
+test "A turning gear leaves walls in place" {
+    let w = World.new(24, 24)?
+    let wall = Cell { material: WALL }.pack()
+    w.cells[12 * 24 + 12] = wall
+    let gear = Gear { center_x: 12.0, center_y: 12.0, radius: 5.0, tooth_depth: 2.0, teeth: 8, angular_velocity: 0.2 }
+    assert w.turn(mut gear)? == 0
+    assert w.cells[12 * 24 + 12] == wall
+}
+
+test "A gear that is not finite or has too few teeth is rejected" {
+    let w = World.new(8, 8)?
+    for bad in [Gear { radius: 0.0, ..TEETH }, Gear { teeth: 2, ..TEETH }, Gear { angle: std.f64.NAN, ..TEETH }] {
+        let g = bad
+        assert (try w.turn(mut g)) is .Err(_)
+    }
+}

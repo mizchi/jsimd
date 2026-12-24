@@ -1,0 +1,117 @@
+namespace pixel
+
+/// Ticks a chunk stays awake after the last write in or next to it. Each parity visits different
+/// pairs, so a chunk may sleep only after both have found nothing to move.
+priv const HOT: u8 = 2
+
+/// The chunks of a world that still need stepping. It knows nothing of materials: whoever writes
+/// cells outside `World.step_active` wakes the chunks they touched.
+pub struct Activity {
+    pub width: u64
+    pub height: u64
+    pub chunk: u64
+    pub columns: u64
+    pub rows: u64
+    priv current: Vec<u8>
+    priv next: Vec<u8>
+    /// Chunks whose neighborhood `next` already holds, so that repeated moves cost one lookup.
+    priv woken: Vec<bool>
+    priv moves: u64 = 0
+}
+
+/// Creates a schedule with every chunk asleep. `chunk` is the side of a square chunk in cells.
+pub fn Activity.new(width: u64, height: u64, chunk: u64) -> Activity fails { Invalid } {
+    let _ = area(width, height)?
+    if chunk == 0 { fail Invalid { what: "chunk size" } }
+    let columns = (width - 1) / chunk + 1
+    let rows = (height - 1) / chunk + 1
+    let count = columns * rows
+    Activity {
+        width, height, chunk, columns, rows
+        current: Vec.filled(count, 0), next: Vec.filled(count, 0), woken: Vec.filled(count, false)
+    }
+}
+
+/// How many chunks the next tick will visit.
+pub fn Activity.active(a: Activity) -> u64 {
+    let n: u64 = 0
+    for heat in a.current { if heat != 0 { n += 1 } }
+    n
+}
+
+/// Wakes the chunk holding a cell and the eight around it. A point outside the world counts as the
+/// nearest cell.
+pub fn Activity.wake(mut a: Activity, x: f64, y: f64) fails { Invalid } { a.wake_rect((x, y), (x, y))? }
+
+/// Wakes every chunk that touches the rectangle between two corners, and their neighbors.
+pub fn Activity.wake_rect(mut a: Activity, from: (f64, f64), to: (f64, f64)) fails { Invalid } {
+    for v in [from.0, from.1, to.0, to.1] { if !v.is_finite() { fail Invalid { what: "chunk position" } } }
+    let left = nearest(from.0.min(to.0), a.width) / a.chunk
+    let right = nearest(from.0.max(to.0), a.width) / a.chunk
+    let top = nearest(from.1.min(to.1), a.height) / a.chunk
+    let bottom = nearest(from.1.max(to.1), a.height) / a.chunk
+    for row in top..=bottom {
+        for column in left..=right { warm(mut a.current, a.columns, a.rows, column, row) }
+    }
+}
+
+priv fn nearest(v: f64, limit: u64) -> u64 { v.floor().clamp(0.0, (limit - 1).to_f64()).to_u64() }
+
+priv fn warm(mut heat: Vec<u8>, columns: u64, rows: u64, column: u64, row: u64) {
+    for y in row.saturating_sub(1)..std.num.min(row + 2, rows) {
+        for x in column.saturating_sub(1)..std.num.min(column + 2, columns) { heat[y * columns + x] = HOT }
+    }
+}
+
+priv fn Activity.moved(mut a: Activity, cell: u64) {
+    let column = cell % a.width / a.chunk
+    let row = cell / a.width / a.chunk
+    let index = row * a.columns + column
+    if a.woken[index] { return }
+    a.woken[index] = true
+    warm(mut a.next, a.columns, a.rows, column, row)
+}
+
+impl Observer for Activity {
+    fn swapped(mut o: Activity, at: u64, offset: u64, mask: u32) {
+        let left = mask
+        while left != 0 {
+            let cell = at + left.trailing_zeros().to_u64()
+            o.moved(cell)
+            o.moved(cell + offset)
+            o.moves += 1
+            left &= left - 1
+        }
+    }
+}
+
+priv fn Activity.span(a: Activity, index: u64) -> Span {
+    let left = index % a.columns * a.chunk
+    let top = index / a.columns * a.chunk
+    Span { left, top, right: std.num.min(left + a.chunk, a.width), bottom: std.num.min(top + a.chunk, a.height) }
+}
+
+/// Advances one tick like `World.step`, but visits only awake chunks. The result is the same as
+/// long as every chunk with something left to move is awake.
+pub fn World.step_active(mut w: World, mut a: Activity, phase: u64) -> u64 fails { Invalid } {
+    if a.width != w.width || a.height != w.height { fail Invalid { what: "chunk activity" } }
+    a.moves = 0
+    std.slice.fill(mut a.next, 0)
+    std.slice.fill(mut a.woken, false)
+    let parity = phase & 1
+    let count = a.current.len()
+    for i in 0..count {
+        if a.current[i] != 0 { pass_vertical(mut w.cells, w.width, w.height, parity, a.span(i), mut a) }
+    }
+    for i in 0..count {
+        if a.current[i] != 0 { pass_diagonal(mut w.cells, w.width, w.height, parity, a.span(i), mut a) }
+    }
+    for i in 0..count {
+        if a.current[i] != 0 { pass_horizontal(mut w.cells, w.width, parity, a.span(i), mut a) }
+    }
+    for i in 0..count {
+        if a.next[i] == 0 && a.current[i] > 1 { a.next[i] = a.current[i] - 1 }
+    }
+    std.mem.swap(mut a.current, mut a.next)
+    a.moves
+}

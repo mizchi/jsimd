@@ -1,0 +1,127 @@
+// Kernel: scan transforms gel boundary cells to world space four f32 lanes at a time.
+// Reference: gel_tests.blood#ref_scan
+// Test: gel_tests.blood#Gel boundary scan matches the scalar transform for vectors and tails
+namespace pixel
+
+@derive(Copy)
+priv struct Pose {
+    x: f32
+    y: f32
+    cos: f32
+    sin: f32
+}
+
+/// Sums over every boundary cell the gear touches, plus the world-space extent of the boundary.
+@derive(Copy)
+priv struct Contact {
+    count: u32 = 0
+    min_x: f32 = std.f32.INFINITY
+    max_x: f32 = std.f32.NEG_INFINITY
+    max_y: f32 = std.f32.NEG_INFINITY
+    push_x: f32 = 0.0
+    push_y: f32 = 0.0
+    normal_x: f32 = 0.0
+    normal_y: f32 = -1.0
+    local_x: f32 = 0.0
+    local_y: f32 = 0.0
+    stress: f32 = 0.0
+}
+
+@inline(always)
+priv fn floor4(v: simd<f32, 4>) -> simd<f32, 4> {
+    let a = v.to_array()
+    std.simd.f32x4.from_array([a[0].floor(), a[1].floor(), a[2].floor(), a[3].floor()])
+}
+
+priv fn scan(xs: [f32], ys: [f32], pose: Pose, gear: Option<Wheel>) -> Contact requires xs.len() == ys.len() {
+    let c = Contact {}
+    let (px, py) = (std.simd.f32x4.splat(pose.x), std.simd.f32x4.splat(pose.y))
+    let (cos, sin) = (std.simd.f32x4.splat(pose.cos), std.simd.f32x4.splat(pose.sin))
+    let min_x = std.simd.f32x4.splat(std.f32.INFINITY)
+    let max_x = std.simd.f32x4.splat(std.f32.NEG_INFINITY)
+    let max_y = max_x
+    let i: u64 = 0
+    while i + 4 <= xs.len() {
+        let x = std.simd.f32x4.load_slice(xs, i)
+        let y = std.simd.f32x4.load_slice(ys, i)
+        let wx = px + x * cos - y * sin
+        let wy = py + x * sin + y * cos
+        min_x = min_x.min(wx)
+        max_x = max_x.max(wx)
+        max_y = max_y.max(wy)
+        if gear is .Some(g) {
+            // Most boundary cells are nowhere near the gear, so only lanes inside its outer
+            // circle pay for the tooth profile.
+            let half = std.simd.f32x4.splat(0.5)
+            let dx = floor4(wx) + half - std.simd.f32x4.splat(g.x)
+            let dy = floor4(wy) + half - std.simd.f32x4.splat(g.y)
+            let reach = std.simd.f32x4.splat(g.radius + g.depth)
+            let near = (dx * dx + dy * dy <= reach * reach).bitmask()
+            while near != 0 {
+                let lane = near.trailing_zeros().to_u64()
+                touch(mut c, g, wx.lane(lane), wy.lane(lane), xs[i + lane], ys[i + lane])
+                near &= near - 1
+            }
+        }
+        i += 4
+    }
+    c.min_x = min_x.reduce_min()
+    c.max_x = max_x.reduce_max()
+    c.max_y = max_y.reduce_max()
+    while i < xs.len() {
+        let wx = pose.x + xs[i] * pose.cos - ys[i] * pose.sin
+        let wy = pose.y + xs[i] * pose.sin + ys[i] * pose.cos
+        c.min_x = c.min_x.min(wx)
+        c.max_x = c.max_x.max(wx)
+        c.max_y = c.max_y.max(wy)
+        if gear is .Some(g) { touch(mut c, g, wx, wy, xs[i], ys[i]) }
+        i += 1
+    }
+    c
+}
+
+priv fn touch(mut c: Contact, g: Wheel, wx: f32, wy: f32, x: f32, y: f32) {
+    if !covers(g, wx.floor().to_i32(), wy.floor().to_i32()) { return }
+    let dx = wx - g.x
+    let dy = wy - g.y
+    let distance = (dx * dx + dy * dy).sqrt().max(0.001)
+    let nx = dx / distance
+    let ny = dy / distance
+    let (tx, ty) = tangent(nx, ny, g.spin)
+    let speed = g.spin.abs() * distance
+    c.push_x += nx * 0.85 + tx * speed * 0.08
+    c.push_y += ny * 0.85 + ty * speed * 0.08
+    c.normal_x += nx
+    c.normal_y += ny
+    c.local_x += x
+    c.local_y += y
+    c.stress += 0.12 + speed * 0.18
+    c.count += 1
+}
+
+/// A crack through a gel in its local frame. The cluster id seeds the raggedness of the cut.
+@derive(Copy)
+priv struct Crack {
+    nx: f32
+    ny: f32
+    tx: f32
+    ty: f32
+    offset: f32
+    id: u32
+}
+
+/// Marks the cells on the negative side of the crack with 1, the rest with 0, and counts the ones.
+priv fn split(xs: [f32], ys: [f32], mut sides: [u8], crack: Crack) -> u32
+    requires xs.len() == ys.len() && xs.len() == sides.len() {
+    let seed = crack.id.to_f32() * 0.731
+    let count: u32 = 0
+    for i in 0..xs.len() {
+        let along = xs[i] * crack.tx + ys[i] * crack.ty
+        let across = xs[i] * crack.nx + ys[i] * crack.ny - crack.offset
+        let noise = (along * 0.32 + seed).sin() * 1.55 + (along * 0.13 - seed * 0.7).sin() * 0.8
+        let negative = across + noise < 0.0
+        sides[i] = if negative { 1 } else { 0 }
+        if negative { count += 1 }
+    }
+    count
+}

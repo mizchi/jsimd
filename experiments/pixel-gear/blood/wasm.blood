@@ -1,0 +1,47 @@
+namespace pixel
+
+// The Wasm ABI. A slice crosses as a pointer and an element count. Gear parameters are seven f32:
+// center x, center y, radius, tooth depth, teeth, angle and angular velocity.
+
+priv fn read_wheel(p: [f32]) -> Wheel {
+    Wheel { x: p[0], y: p[1], radius: p[2], depth: p[3], teeth: p[4], angle: p[5], spin: p[6] }
+}
+
+@export("step_pixel_world")
+pub fn step_pixel_world(mut cells: [u32], width: u32, height: u32, phase: u32) -> u32 {
+    step(mut cells, width.to_u64(), height.to_u64(), phase.to_u64()).to_u32()
+}
+
+@export("gear_contains")
+pub fn gear_contains(gear: [f32], x: i32, y: i32) -> u32 {
+    if covers(read_wheel(gear), x, y) { 1 } else { 0 }
+}
+
+/// Displaces cells around a gear whose angle has already advanced.
+@export("advance_gear")
+pub fn advance_gear(mut cells: [u32], width: u32, height: u32, gear: [f32]) -> u32 {
+    push(mut cells, width.to_u64(), height.to_u64(), read_wheel(gear)).to_u32()
+}
+
+/// `params` holds center x, center y, cosine and sine, then the gear. Zero teeth means no gear.
+/// Returns the contact count and fills `out` with extents, push, normal, local point and stress.
+@export("scan_gel_boundary")
+pub fn scan_gel_boundary(xs: [f32], ys: [f32], params: [f32], mut out: [f32]) -> u32 {
+    let pose = Pose { x: params[0], y: params[1], cos: params[2], sin: params[3] }
+    let gear: Option<Wheel> = if params[8] == 0.0 { .None } else { .Some(read_wheel(params[4..])) }
+    let c = scan(xs, ys, pose, gear)
+    let fields = [
+        c.min_x, c.max_x, c.max_y, c.push_x, c.push_y, c.normal_x, c.normal_y, c.local_x, c.local_y, c.stress,
+    ]
+    for i in 0..fields.len() { out[i] = fields[i] }
+    c.count
+}
+
+/// `params` holds the crack's normal, tangent, offset and cluster id.
+@export("classify_gel_fracture")
+pub fn classify_gel_fracture(xs: [f32], ys: [f32], mut sides: [u8], params: [f32]) -> u32 {
+    let crack = Crack {
+        nx: params[0], ny: params[1], tx: params[2], ty: params[3], offset: params[4], id: params[5].to_u32()
+    }
+    split(xs, ys, mut sides, crack)
+}

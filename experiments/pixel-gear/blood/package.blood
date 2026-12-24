@@ -1,0 +1,10 @@
+/// Pixel physics: falling cells, a rotating gear and bonded gel.
+Package {
+    name: "pixel"
+    version: "0.1.0"
+    entry: "pixel.main"
+    toolchain: "0.0.22"
+    ffi: Ffi {
+        symbols: ["step_pixel_world", "gear_contains", "advance_gear", "scan_gel_boundary", "classify_gel_fracture"]
+    }
+}

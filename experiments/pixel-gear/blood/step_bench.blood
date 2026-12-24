@@ -1,0 +1,45 @@
+namespace pixel
+
+/// Runs the first 64 ticks of `world` once per sample, visiting only awake chunks when `chunk` is
+/// not 0. Every sample starts over, because a settled world leaves the active solver nothing to do.
+priv fn measure(mut b: std.perf.Bencher, move world: Result<World, Invalid>, chunk: u64) -> u64 {
+    let done: Result<u64, Invalid> = try {
+        let start = (move world)?
+        let moves: u64 = 0
+        while b.step() {
+            let w = World.from_cells(start.width, start.height, start.cells.clone())?
+            if chunk == 0 {
+                for phase in 0..64 { moves += w.step(phase) }
+            } else {
+                let activity = Activity.new(w.width, w.height, chunk)?
+                activity.wake_rect((0.0, 0.0), (w.width.to_f64(), w.height.to_f64()))?
+                for phase in 0..64 { moves += w.step_active(mut activity, phase)? }
+            }
+        }
+        moves
+    }
+    match done {
+        .Ok(moves) => moves
+        .Err(_) => { assert false; 0 }
+    }
+}
+
+/// The scene of `bench.ts`: a falling pile that fills a quarter of the grid.
+priv fn pile() -> Result<World, Invalid> { try World.scenario(256, 160, 0.24, 0x6e617267, .Quarter) }
+
+/// The browser's grid with nothing but one small heap of sand in the air.
+priv fn heap() -> Result<World, Invalid> {
+    try {
+        let w = World.scenario(512, 320, 0.0, 1, .Full)?
+        w.paint_circle(256.0, 20.0, 8.0, SAND)?
+        move w
+    }
+}
+
+pub fn bench_pile_full(mut b: std.perf.Bencher) -> u64 { measure(mut b, pile(), 0) }
+
+pub fn bench_pile_active(mut b: std.perf.Bencher) -> u64 { measure(mut b, pile(), 32) }
+
+pub fn bench_heap_full(mut b: std.perf.Bencher) -> u64 { measure(mut b, heap(), 0) }
+
+pub fn bench_heap_active(mut b: std.perf.Bencher) -> u64 { measure(mut b, heap(), 32) }

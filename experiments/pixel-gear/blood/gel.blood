@@ -1,0 +1,198 @@
+namespace pixel
+
+/// Points of a unit-spaced lattice, stored as separate coordinate columns for the vector scan.
+@derive(Eq)
+pub struct Points {
+    pub x: Vec<f32> = []
+    pub y: Vec<f32> = []
+}
+
+pub fn Points.len(p: Points) -> u64 { p.x.len() }
+
+pub fn Points.push(mut p: Points, x: f32, y: f32) {
+    p.x.push(x)
+    p.y.push(y)
+}
+
+/// Bonded cells that move as one body. `cells` and `boundary` are offsets from the center before
+/// rotation. They change only when the cluster fractures.
+pub struct Cluster {
+    pub id: u32
+    pub cells: Points
+    pub boundary: Points
+    pub center_x: f64
+    pub center_y: f64
+    pub angle: f64 = 0.0
+    pub velocity_x: f64 = 0.0
+    pub velocity_y: f64 = 0.0
+    pub angular_velocity: f64 = 0.0
+    pub stress: f64 = 0.0
+    pub strength: f64
+    pub cooldown: u32 = 0
+}
+
+/// Every cluster in the world. Ids are never reused, and they seed the shape of later cracks.
+pub struct Gel {
+    pub clusters: Vec<Cluster> = []
+    priv next_id: u32 = 1
+}
+
+pub fn Gel.new() -> Gel { Gel {} }
+
+@derive(Copy)
+pub struct GelOptions {
+    pub gravity: f64 = 0.075
+    pub damping: f64 = 0.992
+    pub stress_decay: f64 = 0.965
+    pub min_fragment: u64 = 18
+}
+
+@derive(Copy, Eq, Show)
+pub struct GelStep {
+    pub checks: u64 = 0
+    pub contacts: u64 = 0
+    pub fractures: u64 = 0
+}
+
+/// Adds a filled rectangle and returns its index in `clusters`.
+pub fn Gel.add_block(mut gel: Gel, x: f64, y: f64, width: u32, height: u32, strength: f64) -> u64 fails { Invalid } {
+    if width == 0 || height == 0 { fail Invalid { what: "gel size" } }
+    let cells = Points {}
+    for row in 0..height {
+        for column in 0..width {
+            cells.push((column.to_f64() - (width - 1).to_f64() / 2.0).to_f32(), (row.to_f64() - (height - 1).to_f64() / 2.0).to_f32())
+        }
+    }
+    gel.add(x, y, move cells, strength)?
+}
+
+/// Adds a filled ellipse and returns its index in `clusters`.
+pub fn Gel.add_blob(mut gel: Gel, x: f64, y: f64, radius_x: f64, radius_y: f64, strength: f64) -> u64 fails { Invalid } {
+    if !(radius_x >= 1.0 && radius_y >= 1.0 && radius_x.is_finite() && radius_y.is_finite()) { fail Invalid { what: "gel size" } }
+    let cells = Points {}
+    let across = radius_x.ceil().to_i32()
+    let down = radius_y.ceil().to_i32()
+    for row in -down..=down {
+        for column in -across..=across {
+            let u = column.to_f64() / radius_x
+            let v = row.to_f64() / radius_y
+            if u * u + v * v <= 1.0 { cells.push(column.to_f32(), row.to_f32()) }
+        }
+    }
+    gel.add(x, y, move cells, strength)?
+}
+
+priv fn Gel.add(mut gel: Gel, x: f64, y: f64, move cells: Points, strength: f64) -> u64 fails { Invalid } {
+    if !x.is_finite() || !y.is_finite() || !strength.is_finite() || strength <= 0.0 { fail Invalid { what: "gel" } }
+    let c = cluster(mut gel.next_id, move cells, x, y, strength)
+    gel.clusters.push(move c)
+    gel.clusters.len() - 1
+}
+
+priv fn cluster(mut next_id: u32, move cells: Points, center_x: f64, center_y: f64, strength: f64) -> Cluster {
+    let id = next_id
+    next_id += 1
+    let boundary = outline(cells)
+    Cluster { id, cells: move cells, boundary: move boundary, center_x, center_y, strength }
+}
+
+pub fn Gel.cell_count(gel: Gel) -> u64 {
+    let n: u64 = 0
+    for c in gel.clusters { n += c.cells.len() }
+    n
+}
+
+/// Advances every cluster one tick. Steady motion reads only boundary cells. The full cell set is
+/// visited when a cluster's stress passes its strength and it breaks into fragments.
+pub fn World.step_gel(w: World, mut gel: Gel, gear: Option<Gear>, options: GelOptions) -> GelStep fails { Invalid } {
+    if gear is .Some(g) { g.check()? }
+    for v in [options.gravity, options.damping, options.stress_decay] {
+        if !v.is_finite() { fail Invalid { what: "gel options" } }
+    }
+    if options.min_fragment == 0 { fail Invalid { what: "gel options" } }
+    let result = GelStep {}
+    let next: Vec<Cluster> = Vec.with_capacity(gel.clusters.len())
+    for c in move std.mem.take(mut gel.clusters) {
+        let contact = advance(mut c, w.width.to_f64(), w.height.to_f64(), gear, options)
+        result.checks += c.boundary.len()
+        result.contacts += contact.count.to_u64()
+        let breaks = contact.count > 0 && c.stress > c.strength && c.cooldown == 0 && c.cells.len() >= options.min_fragment * 2
+        if breaks {
+            let fragments = fracture(mut gel.next_id, c, contact, options.min_fragment)
+            if fragments.len() >= 2 {
+                next.append_move(move fragments)
+                result.fractures += 1
+                continue
+            }
+        }
+        next.push(move c)
+    }
+    gel.clusters = move next
+    result
+}
+
+/// The mean contact of one cluster in `f64`: a unit world-space normal and a local-space point.
+@derive(Copy)
+priv struct Impact {
+    count: u32
+    normal_x: f64
+    normal_y: f64
+    local_x: f64
+    local_y: f64
+}
+
+priv fn advance(mut c: Cluster, width: f64, height: f64, gear: Option<Gear>, options: GelOptions) -> Impact {
+    c.velocity_y += options.gravity
+    c.center_x += c.velocity_x
+    c.center_y += c.velocity_y
+    c.angle += c.angular_velocity
+    c.velocity_x *= options.damping
+    c.velocity_y *= options.damping
+    c.angular_velocity *= options.damping
+    c.stress *= options.stress_decay
+    if c.cooldown > 0 { c.cooldown -= 1 }
+
+    let pose = Pose {
+        x: c.center_x.to_f32(), y: c.center_y.to_f32(), cos: c.angle.cos().to_f32(), sin: c.angle.sin().to_f32()
+    }
+    let hit = scan(c.boundary.x, c.boundary.y, pose, gear.map { move g => wheel(g) })
+    c.stress += hit.stress.to_f64()
+    let impact = Impact {
+        count: hit.count, normal_x: hit.normal_x.to_f64(), normal_y: hit.normal_y.to_f64(),
+        local_x: hit.local_x.to_f64(), local_y: hit.local_y.to_f64()
+    }
+
+    if gear is .Some(g) && hit.count > 0 {
+        let share = 1.0 / hit.count.to_f64()
+        c.center_x += hit.push_x.to_f64() * share
+        c.center_y += hit.push_y.to_f64() * share
+        let length = impact.normal_x.hypot(impact.normal_y).max(0.001)
+        impact.normal_x /= length
+        impact.normal_y /= length
+        impact.local_x *= share
+        impact.local_y *= share
+        let rotation = if g.angular_velocity < 0.0 { -1.0 } else { 1.0 }
+        let drive = g.angular_velocity.abs() * (g.radius + g.tooth_depth)
+        c.velocity_x += -impact.normal_y * rotation * drive * 0.025 + impact.normal_x * 0.035
+        c.velocity_y += impact.normal_x * rotation * drive * 0.025 + impact.normal_y * 0.035
+        c.angular_velocity += g.angular_velocity * 0.018
+    }
+
+    let min_x = hit.min_x.to_f64()
+    let max_x = hit.max_x.to_f64()
+    let max_y = hit.max_y.to_f64()
+    if min_x < 1.0 {
+        c.center_x += 1.0 - min_x
+        c.velocity_x = c.velocity_x.abs() * 0.12
+    } else if max_x > width - 2.0 {
+        c.center_x -= max_x - (width - 2.0)
+        c.velocity_x = -c.velocity_x.abs() * 0.12
+    }
+    if max_y > height - 2.0 {
+        c.center_y -= max_y - (height - 2.0)
+        c.velocity_y = -c.velocity_y.abs() * 0.08
+        c.velocity_x *= 0.82
+        c.angular_velocity *= 0.82
+    }
+    impact
+}

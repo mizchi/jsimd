@@ -1,0 +1,31 @@
+namespace pixel
+
+pub const EMPTY: u8 = 0
+pub const WALL: u8 = 1
+pub const SAND: u8 = 2
+pub const WATER: u8 = 3
+
+/// The readable form of one packed `u32` cell. Material sits in the low byte, then temperature,
+/// flags and variant. Movement only swaps whole cells, so the metadata follows its material.
+@derive(Copy, Eq, Show)
+pub struct Cell {
+    pub material: u8
+    pub temperature: u8 = 128
+    pub flags: u8 = 0
+    pub variant: u8 = 0
+}
+
+pub fn Cell.pack(c: Cell) -> u32 {
+    c.material.to_u32() | c.temperature.to_u32() << 8 | c.flags.to_u32() << 16 | c.variant.to_u32() << 24
+}
+
+pub fn Cell.unpack(bits: u32) -> Cell {
+    Cell {
+        material: bits.to_u8(), temperature: (bits >> 8).to_u8(),
+        flags: (bits >> 16).to_u8(), variant: (bits >> 24).to_u8()
+    }
+}
+
+/// An argument the engine cannot run with. `what` names it.
+@derive(Eq, Show)
+pub struct Invalid { pub what: str }

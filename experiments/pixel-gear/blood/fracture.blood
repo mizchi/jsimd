@@ -1,0 +1,146 @@
+namespace pixel
+
+/// Fragments below this size are chips. They rejoin the other side of the crack.
+priv const MIN_CHIP: u64 = 4
+
+/// Splits `c` along a crack through its contact point. Returns no fragments when either side
+/// would be smaller than `min_fragment`, and the caller keeps the cluster whole.
+priv fn fracture(mut next_id: u32, c: Cluster, at: Impact, min_fragment: u64) -> Vec<Cluster> {
+    let cos = c.angle.cos()
+    let sin = c.angle.sin()
+    let nx = at.normal_x * cos + at.normal_y * sin
+    let ny = -at.normal_x * sin + at.normal_y * cos
+    let count = c.cells.len()
+    let limit = count.to_f64().sqrt() * 0.22
+    let offset = ((at.local_x * nx + at.local_y * ny) * 0.28).clamp(-limit, limit)
+    let crack = Crack {
+        nx: nx.to_f32(), ny: ny.to_f32(), tx: (-ny).to_f32(), ty: nx.to_f32(), offset: offset.to_f32(), id: c.id
+    }
+    let sides = Vec.filled(count, 0u8)
+    let low = split(c.cells.x, c.cells.y, mut sides, crack).to_u64()
+    if low < min_fragment || count - low < min_fragment { return [] }
+
+    let negative = Points {}
+    let positive = Points {}
+    for i in 0..count {
+        let (x, y) = (c.cells.x[i], c.cells.y[i])
+        if sides[i] == 1 { negative.push(x, y) } else { positive.push(x, y) }
+    }
+    let (near, near_chips) = sort_chips(negative)
+    let (far, far_chips) = sort_chips(positive)
+    near.append(far_chips)
+    far.append(near_chips)
+    let fragments: Vec<Cluster> = []
+    for part in components(near) { fragments.push(fragment(mut next_id, c, part, -1.0, nx, ny)) }
+    for part in components(far) { fragments.push(fragment(mut next_id, c, part, 1.0, nx, ny)) }
+    move fragments
+}
+
+priv fn Points.append(mut p: Points, more: Points) {
+    p.x.append_copy(more.x)
+    p.y.append_copy(more.y)
+}
+
+/// Separates one side of a crack into its solid parts and its chips.
+priv fn sort_chips(side: Points) -> (Points, Points) {
+    let solid = Points {}
+    let chips = Points {}
+    for part in components(side) {
+        if part.len() < MIN_CHIP { chips.append(part) } else { solid.append(part) }
+    }
+    (move solid, move chips)
+}
+
+priv fn fragment(mut next_id: u32, parent: Cluster, part: Points, side: f64, nx: f64, ny: f64) -> Cluster {
+    let sum_x = 0.0f64
+    let sum_y = 0.0f64
+    for i in 0..part.len() {
+        sum_x += part.x[i].to_f64()
+        sum_y += part.y[i].to_f64()
+    }
+    let middle_x = sum_x / part.len().to_f64()
+    let middle_y = sum_y / part.len().to_f64()
+    let cells = Points {}
+    for i in 0..part.len() {
+        cells.push((part.x[i].to_f64() - middle_x).to_f32(), (part.y[i].to_f64() - middle_y).to_f32())
+    }
+    let cos = parent.angle.cos()
+    let sin = parent.angle.sin()
+    let offset_x = middle_x * cos - middle_y * sin
+    let offset_y = middle_x * sin + middle_y * cos
+    // The halves start slightly apart so that they do not touch along the crack.
+    let apart_x = (nx * cos - ny * sin) * side * 1.35
+    let apart_y = (nx * sin + ny * cos) * side * 1.35
+    let base = cluster(
+        mut next_id, move cells, parent.center_x + offset_x + apart_x, parent.center_y + offset_y + apart_y,
+        parent.strength * 2.2,
+    )
+    Cluster {
+        angle: parent.angle
+        velocity_x: parent.velocity_x - parent.angular_velocity * offset_y
+        velocity_y: parent.velocity_y + parent.angular_velocity * offset_x
+        angular_velocity: parent.angular_velocity + side * 0.012
+        cooldown: 24
+        ..move base
+    }
+}
+
+/// A lattice position in 1/1024 cell units. Recentering a fragment in `f32` drifts by less than
+/// that, so neighbors stay exactly `UNIT` apart.
+@derive(Copy, Eq, Hash)
+priv struct Key { x: i32, y: i32 }
+
+priv const UNIT: i32 = 1024
+
+priv fn key(p: Points, i: u64) -> Key { Key { x: grid(p.x[i]), y: grid(p.y[i]) } }
+
+priv fn grid(v: f32) -> i32 { round_half_up(v.to_f64() * 1024.0).to_i32() }
+
+priv fn neighbors(k: Key) -> [Key; 4] {
+    [
+        Key { x: k.x - UNIT, y: k.y }, Key { x: k.x + UNIT, y: k.y },
+        Key { x: k.x, y: k.y - UNIT }, Key { x: k.x, y: k.y + UNIT },
+    ]
+}
+
+/// The four-connected parts of `p`, in the order of their first point.
+priv fn components(p: Points) -> Vec<Points> {
+    let index: Map<Key, u64> = Map.with_capacity(p.len())
+    for i in 0..p.len() { index.insert(key(p, i), i) }
+    let seen = Vec.filled(p.len(), false)
+    let parts: Vec<Points> = []
+    let pending: Vec<u64> = []
+    for start in 0..p.len() {
+        if seen[start] { continue }
+        seen[start] = true
+        pending.push(start)
+        let part = Points {}
+        while (try pending.pop()).ok() is .Some(i) {
+            part.push(p.x[i], p.y[i])
+            for k in neighbors(key(p, i)) {
+                if index.get_cloned(k) is .Some(j) && !seen[j] {
+                    seen[j] = true
+                    pending.push(j)
+                }
+            }
+        }
+        parts.push(move part)
+    }
+    move parts
+}
+
+/// The points missing at least one of their four neighbors.
+priv fn outline(p: Points) -> Points {
+    let occupied: Set<Key> = Set.with_capacity(p.len())
+    for i in 0..p.len() { let _ = occupied.insert(key(p, i)) }
+    let edge = Points {}
+    for i in 0..p.len() {
+        for k in neighbors(key(p, i)) {
+            if !occupied.contains(k) {
+                edge.push(p.x[i], p.y[i])
+                break
+            }
+        }
+    }
+    move edge
+}

@@ -1,0 +1,49 @@
+namespace pixel
+
+/// Draws the scene after `args[0]` ticks (600 by default). With `--trace`, prints one CSV line per
+/// tick instead, for `trace.ts` to compare with the original engine.
+priv fn run(args: [str]) needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.Overflow, Invalid } {
+    let trace = args.len() == 2 && args[1] == "--trace"
+    if args.len() > 2 || args.len() == 2 && !trace { fail Invalid { what: "arguments" } }
+    let ticks = if args.is_empty() { 600 } else { std.num.parse_u64(args[0])? }
+    let scene = Scene.new()?
+    let (pushed, fractures) = (0u64, 0u64)
+    for _ in 0..ticks {
+        let t = scene.step()?
+        pushed += t.pushed
+        fractures += t.gel.fractures
+        if trace { std.sys.Stdio.write_out(trace_line(scene, t))? }
+    }
+    if trace { return }
+    let counts = scene.world.count()
+    std.sys.Stdio.write_out(scene.draw())?
+    std.sys.Stdio.write_out(
+        "tick ${scene.tick}: sand ${counts[2]}, water ${counts[3]}, pushed $pushed, gel cells ${scene.gel.cell_count()} in ${scene.gel.clusters.len()} clusters, fractures $fractures\n",
+    )?
+}
+
+/// Counts, an FNV-1a hash of the cells, then the summed position and angle of the gel clusters.
+priv fn trace_line(s: Scene, t: Tick) -> str {
+    let (x, y, angle) = (0.0f64, 0.0f64, 0.0f64)
+    for c in s.gel.clusters {
+        x += c.center_x
+        y += c.center_y
+        angle += c.angle
+    }
+    "${s.tick},${t.moves},${t.pushed},${t.gel.checks},${t.gel.contacts},${t.gel.fractures},${s.gel.clusters.len()},${hash(s.world.cells)},$x,$y,$angle\n"
+}
+
+@overflow(wrap)
+priv fn hash(cells: [u32]) -> u32 {
+    let h: u32 = 0x811c9dc5
+    for cell in cells { h = (h ^ cell) * 0x01000193 }
+    h
+}
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio } fails { std.sys.IoError } {
+    try { run(std.os.args())?; 0 } catch {
+        std.sys.IoError { path, kind } => fail std.sys.IoError { path, kind }
+        Invalid { what } => { std.sys.Stdio.eprintln("invalid $what"); 2 }
+        _ => { std.sys.Stdio.eprintln("blood run pixel.main -- [TICKS] [--trace]"); 2 }
+    }
+}

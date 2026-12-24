@@ -1,6 +1,7 @@
 {
   "extends": "../../ui-core-simd/browser-ui/tsconfig.json",
   "include": [
+    "../blood_kernel.ts",
     "../gear.ts",
     "../gel.ts",
     "../kernel.ts",
