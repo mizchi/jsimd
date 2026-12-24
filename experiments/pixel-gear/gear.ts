@@ -17,6 +17,14 @@ export interface PixelGearStepResult {
 
 const TAU = Math.PI * 2;
 
+/**
+ * Distance from the center to the edge of the gear, `angle` radians from its first tooth. This is
+ * the shape that the kernel collides with, so drawing it shows where the gear really is.
+ */
+export function pixelGearRadius(gear: PixelGearState, angle: number): number {
+  return gear.radius + gear.toothDepth * ((Math.cos(angle * gear.teeth) + 1) / 2) ** 4;
+}
+
 /** Checked TS boundary for the Zig gear geometry kernel. */
 export function isPixelGearCell(
   kernel: PixelGearKernel,

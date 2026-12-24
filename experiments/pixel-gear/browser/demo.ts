@@ -1,4 +1,4 @@
-import { advancePixelGear, type PixelGearState } from "../gear.ts";
+import { advancePixelGear, pixelGearRadius, type PixelGearState } from "../gear.ts";
 import { createPixelGelBlob, type PixelGelCluster, stepPixelGel } from "../gel.ts";
 import type { PixelGearKernel } from "../kernel.ts";
 import {
@@ -361,21 +361,15 @@ function createGelSprite(cluster: PixelGelCluster): GelSprite {
 }
 
 function drawGear(context: CanvasRenderingContext2D, gear: PixelGearState): void {
-  const pointsPerTooth = 4;
+  const points = gear.teeth * 16;
   context.save();
   context.translate(gear.centerX, gear.centerY);
   context.rotate(gear.angle);
   context.beginPath();
-  for (let point = 0; point < gear.teeth * pointsPerTooth; point++) {
-    const toothPhase = point % pointsPerTooth;
-    const radius = toothPhase === 1 || toothPhase === 2
-      ? gear.radius + gear.toothDepth
-      : gear.radius;
-    const angle = point / (gear.teeth * pointsPerTooth) * Math.PI * 2;
-    const x = Math.cos(angle) * radius;
-    const y = Math.sin(angle) * radius;
-    if (point === 0) context.moveTo(x, y);
-    else context.lineTo(x, y);
+  for (let point = 0; point < points; point++) {
+    const angle = point / points * Math.PI * 2;
+    const radius = pixelGearRadius(gear, angle);
+    context.lineTo(Math.cos(angle) * radius, Math.sin(angle) * radius);
   }
   context.closePath();
   const gradient = context.createRadialGradient(-12, -15, 5, 0, 0, gear.radius + gear.toothDepth);
