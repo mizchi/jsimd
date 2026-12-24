@@ -119,6 +119,37 @@ Deno.test("fragments of a gel that breaks at a wall start inside the world", asy
   }
 });
 
+Deno.test("a fast gel stops at a gear instead of passing through it", async () => {
+  const kernel = await kernelPromise;
+  for (const angularVelocity of [0, 0.03, -0.03]) {
+    for (const speed of [1, 3, 9]) {
+      let turning = { ...gear, centerX: 60, centerY: 60, radius: 24, angularVelocity };
+      const gel = createPixelGelBlock(60, 60 - 27 - speed - 10, 14, 20, { strength: 10_000 });
+      gel.velocityY = speed;
+      let contacts = 0;
+      let nearest = Infinity;
+      for (let tick = 0; tick < 60; tick++) {
+        turning = { ...turning, angle: turning.angle + angularVelocity };
+        contacts += stepPixelGel(kernel, [gel], 120, 120, turning).contacts;
+        nearest = Math.min(nearest, Math.hypot(gel.centerX - 60, gel.centerY - 60));
+      }
+      assertEquals(contacts > 0, true);
+      assertEquals(nearest > turning.radius, true);
+    }
+  }
+});
+
+Deno.test("a hard impact breaks a gel that survives a soft one", async () => {
+  const kernel = await kernelPromise;
+  const fractures = [1, 4].map((speed) => {
+    const gel = createPixelGelBlock(20, 9.5 - speed, 12, 8, { strength: 34 });
+    gel.velocityY = speed;
+    return stepPixelGel(kernel, [gel], 64, 48, gear, { gravity: 0 }).fractures;
+  });
+
+  assertEquals(fractures, [0, 1]);
+});
+
 Deno.test("a weak bonded gel fractures locally under a rotating gear", async () => {
   const kernel = await kernelPromise;
   const gel = createPixelGelBlock(29, 20, 10, 8, { strength: 0.1 });

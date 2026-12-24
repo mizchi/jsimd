@@ -188,10 +188,13 @@ priv fn advance(mut c: Cluster, width: f64, height: f64, gear: Option<Gear>, opt
         impact.normal_y /= length
         impact.local_x *= share
         impact.local_y *= share
-        let rotation = if g.angular_velocity < 0.0 { -1.0 } else { 1.0 }
-        let drive = g.angular_velocity.abs() * (g.radius + g.tooth_depth)
-        c.velocity_x += -impact.normal_y * rotation * drive * 0.025 + impact.normal_x * 0.035
-        c.velocity_y += impact.normal_x * rotation * drive * 0.025 + impact.normal_y * 0.035
+        // The gear stops whatever moves into it, and that impact strains the bonds.
+        let speed = (-c.velocity_x * impact.normal_x - c.velocity_y * impact.normal_y).max(0.0)
+        c.stress += speed * 12.0
+        let push = speed + 0.035
+        let drive = g.angular_velocity * (g.radius + g.tooth_depth) * 0.025
+        c.velocity_x += impact.normal_x * push - impact.normal_y * drive
+        c.velocity_y += impact.normal_y * push + impact.normal_x * drive
         c.angular_velocity += g.angular_velocity * 0.018
     }
 
