@@ -74,6 +74,26 @@ Deno.test("a cohesive blob stores fewer boundary cells than bonded cells", () =>
   assertEquals(gel.cells.length / 2 > 100, true);
 });
 
+Deno.test("a gear cannot push a gel past a wall or the floor", async () => {
+  const kernel = await kernelPromise;
+  for (
+    const [x, y, gearX, gearY] of [
+      [1.5, 20, 2.5, 20],
+      [61.5, 20, 60.5, 20],
+      [30, 45.5, 30, 44.5],
+    ] as const
+  ) {
+    const gel = createPixelGelBlock(x, y, 2, 2, { strength: 10_000 });
+    const pusher = { ...gear, centerX: gearX, centerY: gearY, radius: 2, toothDepth: 0 };
+
+    const result = stepPixelGel(kernel, [gel], 64, 48, pusher, { gravity: 0 });
+
+    assertEquals(result.contacts > 0, true);
+    const edges = [gel.centerX - 0.5, gel.centerX + 0.5, gel.centerY + 0.5];
+    assertEquals([edges[0]! >= 1, edges[1]! <= 62, edges[2]! <= 46], [true, true, true]);
+  }
+});
+
 Deno.test("a weak bonded gel fractures locally under a rotating gear", async () => {
   const kernel = await kernelPromise;
   const gel = createPixelGelBlock(29, 20, 10, 8, { strength: 0.1 });

@@ -150,6 +150,18 @@ test "Gel stays inside the side walls and the floor" {
     }
 }
 
+test "The gear cannot push a gel past a wall or the floor" {
+    let w = World.new(64, 48)?
+    for (x, y, gear_x, gear_y) in [(1.5f64, 20.0f64, 2.5f64, 20.0f64), (61.5, 20.0, 60.5, 20.0), (30.0, 45.5, 30.0, 44.5)] {
+        let gel = Gel.new()
+        let _ = gel.add_block(x, y, 2, 2, 10000.0)?
+        let pusher = Gear { center_x: gear_x, center_y: gear_y, radius: 2.0, tooth_depth: 0.0, ..GEAR }
+        assert w.step_gel(mut gel, .Some(pusher), STILL)?.contacts > 0
+        let c = gel.clusters[0].clone()
+        assert c.center_x - 0.5 >= 1.0 && c.center_x + 0.5 <= 62.0 && c.center_y + 0.5 <= 46.0
+    }
+}
+
 test "Gel rejects empty shapes and options that are not finite" {
     let gel = Gel.new()
     assert (try gel.add_block(0.0, 0.0, 0, 4, 1.0)) is .Err(_)

@@ -162,10 +162,19 @@ priv fn advance(mut c: Cluster, width: f64, height: f64, gear: Option<Gear>, opt
         local_x: hit.local_x.to_f64(), local_y: hit.local_y.to_f64()
     }
 
+    let min_x = hit.min_x.to_f64()
+    let max_x = hit.max_x.to_f64()
+    let max_y = hit.max_y.to_f64()
     if gear is .Some(g) && hit.count > 0 {
         let share = 1.0 / hit.count.to_f64()
-        c.center_x += hit.push_x.to_f64() * share
-        c.center_y += hit.push_y.to_f64() * share
+        let push_x = hit.push_x.to_f64() * share
+        let push_y = hit.push_y.to_f64() * share
+        c.center_x += push_x
+        c.center_y += push_y
+        // The walls below need the bounds of the corrected position.
+        min_x += push_x
+        max_x += push_x
+        max_y += push_y
         let length = impact.normal_x.hypot(impact.normal_y).max(0.001)
         impact.normal_x /= length
         impact.normal_y /= length
@@ -178,9 +187,6 @@ priv fn advance(mut c: Cluster, width: f64, height: f64, gear: Option<Gear>, opt
         c.angular_velocity += g.angular_velocity * 0.018
     }
 
-    let min_x = hit.min_x.to_f64()
-    let max_x = hit.max_x.to_f64()
-    let max_y = hit.max_y.to_f64()
     if min_x < 1.0 {
         c.center_x += 1.0 - min_x
         c.velocity_x = c.velocity_x.abs() * 0.12

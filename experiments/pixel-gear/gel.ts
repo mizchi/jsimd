@@ -126,21 +126,18 @@ export function stepPixelGel(
     boundaryChecks += scan.checks;
     contacts += scan.contacts;
     cluster.stress += scan.stressDelta;
-    const clusterContacts = scan.contacts;
-    const correctionX = scan.correctionX;
-    const correctionY = scan.correctionY;
-    let contactNormalX = scan.contactNormalX;
-    let contactNormalY = scan.contactNormalY;
-    let contactLocalX = scan.contactLocalX;
-    let contactLocalY = scan.contactLocalY;
-    const minimumX = scan.minimumX;
-    const maximumX = scan.maximumX;
-    const maximumY = scan.maximumY;
+    let { contactNormalX, contactNormalY, contactLocalX, contactLocalY } = scan;
+    // The gear pushes the cluster out before the walls apply, so the scanned bounds move with it.
+    const inverseContacts = 1 / (scan.contacts || 1);
+    const correctionX = scan.correctionX * inverseContacts;
+    const correctionY = scan.correctionY * inverseContacts;
+    const minimumX = scan.minimumX + correctionX;
+    const maximumX = scan.maximumX + correctionX;
+    const maximumY = scan.maximumY + correctionY;
+    cluster.centerX += correctionX;
+    cluster.centerY += correctionY;
 
-    if (clusterContacts > 0 && gear !== null) {
-      const inverseContacts = 1 / clusterContacts;
-      cluster.centerX += correctionX * inverseContacts;
-      cluster.centerY += correctionY * inverseContacts;
+    if (scan.contacts > 0 && gear !== null) {
       const normalLength = Math.max(0.001, Math.hypot(contactNormalX, contactNormalY));
       contactNormalX /= normalLength;
       contactNormalY /= normalLength;
@@ -170,7 +167,7 @@ export function stepPixelGel(
     }
 
     if (
-      clusterContacts > 0 && cluster.stress > cluster.strength &&
+      scan.contacts > 0 && cluster.stress > cluster.strength &&
       cluster.fractureCooldown === 0 &&
       cluster.cells.length / 2 >= minimumFragmentCells * 2
     ) {
@@ -337,8 +334,8 @@ function createFragment(
   const offsetY = centerLocalX * sine + centerLocalY * cosine;
   const fragment = createCluster(
     cells,
-    parent.centerX + offsetX,
-    parent.centerY + offsetY,
+    parent.centerX + offsetX + (localNormalX * cosine - localNormalY * sine) * side * 1.35,
+    parent.centerY + offsetY + (localNormalX * sine + localNormalY * cosine) * side * 1.35,
     parent.strength * 2.2,
   );
   fragment.angle = parent.angle;
@@ -346,10 +343,6 @@ function createFragment(
   fragment.velocityY = parent.velocityY + parent.angularVelocity * offsetX;
   fragment.angularVelocity = parent.angularVelocity + side * 0.012;
   fragment.fractureCooldown = 24;
-  const worldNormalForFragmentX = localNormalX * cosine - localNormalY * sine;
-  const worldNormalForFragmentY = localNormalX * sine + localNormalY * cosine;
-  fragment.centerX += worldNormalForFragmentX * side * 1.35;
-  fragment.centerY += worldNormalForFragmentY * side * 1.35;
   return fragment;
 }
 
