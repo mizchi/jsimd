@@ -150,6 +150,35 @@ test "Gel stays inside the side walls and the floor" {
     }
 }
 
+test "A fast gel stops at the gear instead of passing through it" {
+    let w = World.new(120, 120)?
+    for spin in [0.0f64, 0.03, -0.03] {
+        for speed in [1.0f64, 3.0, 9.0] {
+            let gear = Gear { center_x: 60.0, center_y: 60.0, radius: 24.0, angular_velocity: spin, ..GEAR }
+            let gel = Gel.new()
+            let _ = gel.add_block(60.0, 60.0 - 27.0 - speed - 10.0, 14, 20, 10000.0)?
+            gel.clusters[0].velocity_y = speed
+            let contacts: u64 = 0
+            for _ in 0..60 {
+                gear.angle += spin
+                contacts += w.step_gel(mut gel, .Some(gear), GelOptions {})?.contacts
+                assert (gel.clusters[0].center_x - 60.0).hypot(gel.clusters[0].center_y - 60.0) > gear.radius
+            }
+            assert contacts > 0
+        }
+    }
+}
+
+test "A hard impact breaks a gel that survives a soft one" {
+    let w = World.new(64, 48)?
+    for (speed, fractures) in [(1.0f64, 0u64), (4.0, 1)] {
+        let gel = Gel.new()
+        let _ = gel.add_block(20.0, 9.5 - speed, 12, 8, 34.0)?
+        gel.clusters[0].velocity_y = speed
+        assert w.step_gel(mut gel, .Some(GEAR), STILL)?.fractures == fractures
+    }
+}
+
 test "The gear cannot push a gel past a wall or the floor" {
     let w = World.new(64, 48)?
     for (x, y, gear_x, gear_y) in [(1.5f64, 20.0f64, 2.5f64, 20.0f64), (61.5, 20.0, 60.5, 20.0), (30.0, 45.5, 30.0, 44.5)] {
@@ -189,10 +218,10 @@ test "Gel rejects empty shapes and options that are not finite" {
     assert (try w.step_gel(mut gel, .None, GelOptions { min_fragment: 0 })) is .Err(_)
 }
 
-/// The reference run of `trace.ts` around its three fractures: tick, contacts so far, clusters and the
-/// hash of the cells.
+/// The reference run of `trace.ts` around its fracture: tick, contacts so far, clusters and the hash of
+/// the cells.
 priv const TRACE: [(u64, u64, u64, u32); 4] = [
-    (1, 0, 1, 788474916), (60, 156, 2, 1328362060), (84, 5610, 5, 3603658702), (600, 7306, 5, 1474989818),
+    (1, 0, 1, 788474916), (53, 1, 2, 1675848288), (84, 17, 2, 3603658702), (600, 53, 2, 1474989818),
 ]
 
 test "The demo scene reproduces the TypeScript and Zig engine" {
@@ -209,7 +238,7 @@ test "The demo scene reproduces the TypeScript and Zig engine" {
         sums[1] += c.center_y
         sums[2] += c.angle
     }
-    let expected = [1601.8895397487627f64, 1517.2529834827913, 2.9619455027758024]
+    let expected = [797.0644090791832f64, 582.7239841302836, 1.587923717129617]
     for i in 0..3 { assert (sums[i] - expected[i]).abs() < 1e-9 }
     assert scene.draw().len() == 129 * 40
 }

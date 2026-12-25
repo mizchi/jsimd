@@ -99,4 +99,4 @@ pile filling a quarter of a 256 × 160 world took 6.7 ms instead of 3.5 ms.
 
 The current optimized Zig module is 11,420 bytes raw and 7,381 bytes with gzip. It is emitted as a
 separate browser asset. The combined JavaScript, including the loader for the Blood module, is
-10,696 bytes with gzip, just under the 10.7 kB experiment budget.
+10,698 bytes with gzip, just under the 10.7 kB experiment budget.

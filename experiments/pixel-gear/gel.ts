@@ -145,12 +145,16 @@ export function stepPixelGel(
       contactNormalY /= normalLength;
       contactLocalX *= inverseContacts;
       contactLocalY *= inverseContacts;
-      const rotation = Math.sign(gear.angularVelocity) || 1;
-      const tangentX = -contactNormalY * rotation;
-      const tangentY = contactNormalX * rotation;
-      const drive = Math.abs(gear.angularVelocity) * (gear.radius + gear.toothDepth);
-      cluster.velocityX += tangentX * drive * 0.025 + contactNormalX * 0.035;
-      cluster.velocityY += tangentY * drive * 0.025 + contactNormalY * 0.035;
+      // The gear stops whatever moves into it, and that impact strains the bonds.
+      const impact = Math.max(
+        0,
+        -cluster.velocityX * contactNormalX - cluster.velocityY * contactNormalY,
+      );
+      cluster.stress += impact * 12;
+      const push = impact + 0.035;
+      const drive = gear.angularVelocity * (gear.radius + gear.toothDepth) * 0.025;
+      cluster.velocityX += contactNormalX * push - contactNormalY * drive;
+      cluster.velocityY += contactNormalY * push + contactNormalX * drive;
       cluster.angularVelocity += gear.angularVelocity * 0.018;
     }
 
